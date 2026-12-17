@@ -12,10 +12,12 @@ description: >-
   breakout line buys the at-the-money weekly Call or Put, with a fixed
   stop-loss and a hard exit time. One trade a day. Paper trade by default; a
   dashboard (settings panel, live chart, today's trades) and a paper/live
-  switch that asks for confirmation before it goes live. Use when the user
-  says "build me an ORB algo", "opening range breakout with Dhan", "run my
-  own ORB rules", "paper trade my ORB strategy", "show me the ORB
-  dashboard", or "switch my algo to live".
+  switch that asks for confirmation before it goes live. Defaults to the
+  NIFTY 50 index; pass `--symbol FIVESTAR` (or any NSE trading symbol) to
+  run the same rules on a stock instead. Use when the user says "build me
+  an ORB algo", "opening range breakout with Dhan", "run my own ORB
+  rules", "paper trade my ORB strategy", "show me the ORB dashboard",
+  "try it on a stock like FIVESTAR", or "switch my algo to live".
 argument-hint: "check | fill | config | mode | trades | dashboard | serve"
 ---
 
@@ -36,6 +38,7 @@ intraday traders in India lose money.
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/orb.py" check --write                                   # advance one step
+python3 "${CLAUDE_SKILL_DIR}/orb.py" check --symbol FIVESTAR --write                 # try it on a stock
 python3 "${CLAUDE_SKILL_DIR}/orb.py" check --broker-bars nifty-1m.json --write       # with Dhan candles
 python3 "${CLAUDE_SKILL_DIR}/orb.py" check --broker-chain chain.json --broker-expiry expiry.json --write
 python3 "${CLAUDE_SKILL_DIR}/orb.py" fill --leg entry --price 142.35 --order-id 1234567890
@@ -192,12 +195,39 @@ every 30 seconds but only shows what the last `check --write` saved.
 | No new trade after | `--no-new-trade-after` | 15:00 |
 | Number of lots | `--lots` | 1 |
 | Lot size | `--lot-size` | unset - NSE revises NIFTY's lot size; set the current one, or pull it from a `--broker-chain` file, before you trust any rupee P&L or send a real order |
+| Strike spacing | `--strike-step` | 50 (NIFTY's step; most stocks need a smaller one) |
+| Symbol | `--underlying` (persistent) or `--symbol` (one run) | `NIFTY` |
 | Expiry | `--expiry` | `this_week`; `next_week` picks next week's |
 | Cost per trade | `--cost-points` | 1.5 (index points, rule 8) |
 
 `config set` validates everything (`no_new_trade_after` can't be after
 `exit_time`, times must be real IST times, percentages and counts must make
-sense) and refuses to save anything broken.
+sense) and refuses to save anything broken. `--underlying` sets the
+default symbol persistently; `--symbol` on any other command overrides it
+for that one run without changing the saved default.
+
+## Trying it on a stock instead of NIFTY
+
+Every command (`check`, `fill`, `trades`, `dashboard`, `serve`) takes
+`--symbol SYMBOL` - e.g. `--symbol FIVESTAR` - to run the same 8 rules on
+that NSE stock's 1-minute candles instead of the NIFTY 50 index. With no
+broker bars file, data falls back to free Yahoo (`SYMBOL.NS`; NIFTY,
+BANKNIFTY, FINNIFTY, MIDCPNIFTY and SENSEX resolve to their index tickers
+instead). Each symbol gets its own state file
+(`trader-in/orb/day-<SYMBOL>-<date>.json`; NIFTY alone keeps the original
+unsuffixed name) and its own line in `trades.json`, so running FIVESTAR
+never touches NIFTY's own day or trade history.
+
+**Before you trust an options trade on a stock, check its expiry.** The
+Nifty 50 has a weekly expiry; most individual NSE stocks only have
+**monthly** F&O expiry (the last Thursday), not weekly - `--expiry
+next_week` or the weekday-guess fallback will be wrong for one. Pass a
+real `--broker-expiry` file from your Dhan MCP so the expiry actually
+comes from the exchange instead of being guessed; `check`'s own ticket
+flags this in plain words when it has guessed on a non-index symbol.
+Also confirm the stock actually has NSE F&O (options) at all, and set its
+own strike spacing with `config set --strike-step` - NIFTY's 50-point
+step is wrong for most stocks.
 
 ## Example: RELIANCE... no, NIFTY, 2026-10-19
 

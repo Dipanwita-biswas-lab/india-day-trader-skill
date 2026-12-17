@@ -104,6 +104,54 @@ class BrokerOption(unittest.TestCase):
         self.assertEqual(orb.broker_ltp(LTP), 210.8)
 
 
+class Symbols(unittest.TestCase):
+    def test_known_indices_map_to_their_yahoo_ticker(self):
+        self.assertEqual(orb.yahoo_symbol("NIFTY"), "%5ENSEI")
+        self.assertEqual(orb.yahoo_symbol("banknifty"), "%5ENSEBANK")
+
+    def test_any_other_symbol_is_an_nse_equity(self):
+        self.assertEqual(orb.yahoo_symbol("FIVESTAR"), "FIVESTAR.NS")
+        self.assertEqual(orb.yahoo_symbol("fivestar"), "FIVESTAR.NS")
+
+    def test_day_path_keeps_the_original_name_for_nifty(self):
+        self.assertEqual(orb.day_path(DAY), os.path.join(orb.DAY_DIR, "day-2026-10-19.json"))
+        self.assertEqual(orb.day_path(DAY, "NIFTY"), orb.day_path(DAY))
+
+    def test_day_path_suffixes_any_other_symbol(self):
+        self.assertEqual(orb.day_path(DAY, "FIVESTAR"),
+                          os.path.join(orb.DAY_DIR, "day-FIVESTAR-2026-10-19.json"))
+
+    def test_already_logged_is_scoped_per_symbol(self):
+        d = tempfile.mkdtemp()
+        cwd = os.getcwd()
+        try:
+            os.chdir(d)
+            orb.write_json(orb.TRADES_PATH, [{"date": "2026-10-19", "underlying": "FIVESTAR"}])
+            self.assertTrue(orb.already_logged(DAY, "FIVESTAR"))
+            self.assertFalse(orb.already_logged(DAY, "NIFTY"))
+        finally:
+            os.chdir(cwd)
+            shutil.rmtree(d)
+
+    def test_an_older_trade_with_no_underlying_field_counts_as_nifty(self):
+        d = tempfile.mkdtemp()
+        cwd = os.getcwd()
+        try:
+            os.chdir(d)
+            orb.write_json(orb.TRADES_PATH, [{"date": "2026-10-19"}])
+            self.assertTrue(orb.already_logged(DAY, "NIFTY"))
+            self.assertFalse(orb.already_logged(DAY, "FIVESTAR"))
+        finally:
+            os.chdir(cwd)
+            shutil.rmtree(d)
+
+    def test_expiry_guess_warns_about_monthly_expiry_for_a_stock(self):
+        exp, src = orb.resolve_expiry(cfg(expiry_mode="this_week", underlying="FIVESTAR"), DAY, None)
+        self.assertIn("monthly", src.lower())
+        exp2, src2 = orb.resolve_expiry(cfg(expiry_mode="this_week", underlying="NIFTY"), DAY, None)
+        self.assertNotIn("monthly", src2.lower())
+
+
 class AtmAndExpiry(unittest.TestCase):
     def test_atm_rounds_to_the_step(self):
         self.assertEqual(orb.atm_strike(24034, 50), 24050)
@@ -207,6 +255,10 @@ class Config(unittest.TestCase):
     def test_negative_buffer_is_rejected(self):
         with self.assertRaises(orb.OrbError):
             orb.validate_config(cfg(buffer_pct=-5))
+
+    def test_empty_underlying_is_rejected(self):
+        with self.assertRaises(orb.OrbError):
+            orb.validate_config(cfg(underlying="  "))
 
 
 class PnL(unittest.TestCase):
@@ -353,6 +405,32 @@ class Cli(unittest.TestCase):
         run(["check", "--broker-bars", NO_BREAKOUT, "--now", "2026-10-19 15:05", "--no-fetch", "--write"])
         code, out, err = run(["trades", "--now", "2026-10-19 15:05"])
         self.assertIn("no trades", out)
+
+    def test_symbol_flag_keeps_its_own_state_alongside_nifty(self):
+        code, out, err = run(["check", "--symbol", "FIVESTAR", "--broker-bars", TIME_EXIT,
+                              "--now", "2026-10-19 09:50", "--no-fetch", "--write", "--premium", "142.35"])
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.exists("trader-in/orb/day-FIVESTAR-2026-10-19.json"))
+        # NIFTY's own (unsuffixed) day file is untouched by a FIVESTAR run
+        self.assertFalse(os.path.exists("trader-in/orb/day-2026-10-19.json"))
+        run(["check", "--broker-bars", TIME_EXIT, "--now", "2026-10-19 09:50", "--no-fetch", "--write",
+             "--premium", "142.35"])
+        self.assertTrue(os.path.exists("trader-in/orb/day-2026-10-19.json"))
+        code, out, err = run(["check", "--symbol", "FIVESTAR", "--broker-bars", TIME_EXIT,
+                              "--now", "2026-10-19 15:16", "--no-fetch", "--write", "--premium", "210.80"])
+        self.assertIn("EXITED", out)
+        code, out, err = run(["trades", "--all", "--symbol", "FIVESTAR"])
+        self.assertIn("FIVESTAR", out)
+        self.assertNotIn("no trades", out)
+        code, out, err = run(["trades", "--all", "--symbol", "NIFTY"])
+        self.assertIn("no trades", out)  # NIFTY's own leg was never filled in this test
+
+    def test_config_set_underlying_and_strike_step(self):
+        code, out, err = run(["config", "set", "--underlying", "fivestar", "--strike-step", "10"])
+        self.assertEqual(code, 0)
+        cfg_now = json.loads(out)
+        self.assertEqual(cfg_now["underlying"], "FIVESTAR")
+        self.assertEqual(cfg_now["strike_step"], 10)
 
 
 class SkillDoc(unittest.TestCase):

@@ -322,9 +322,19 @@ def next_trading_day(d):
     return None
 
 
-# ---------------------------------------------------------------- Yahoo (NIFTY 50 index, fallback data)
+# ---------------------------------------------------------------- Yahoo (fallback data: an index or any NSE stock)
 
-NIFTY_YAHOO = "%5ENSEI"
+# Yahoo tickers for the underlyings this pack knows as indices; anything else is treated as an NSE
+# equity symbol (SYMBOL.NS), the same convention the other skills in this pack use.
+INDEX_YAHOO = {"NIFTY": "%5ENSEI", "BANKNIFTY": "%5ENSEBANK", "FINNIFTY": "NIFTY_FIN_SERVICE.NS",
+               "MIDCPNIFTY": "NIFTY_MID_SELECT.NS", "SENSEX": "%5EBSESN"}
+
+
+def yahoo_symbol(underlying):
+    u = str(underlying).strip().upper()
+    if u in INDEX_YAHOO:
+        return INDEX_YAHOO[u]
+    return "%s.NS" % u
 
 
 def _open_url(url, timeout=20):
@@ -359,15 +369,15 @@ def yahoo_get(path):
     raise OrbError("Yahoo did not answer (%s on query1 and query2): wait a minute and try again" % last)
 
 
-def parse_yahoo_chart(text):
+def parse_yahoo_chart(text, underlying="NIFTY"):
     try:
         data = json.loads(text)
         res = data["chart"]["result"]
     except (ValueError, KeyError, TypeError):
-        raise OrbError("Yahoo returned something unexpected for the NIFTY 50 index")
+        raise OrbError("Yahoo returned something unexpected for %s" % underlying)
     if not res:
         err = (data.get("chart") or {}).get("error") or {}
-        raise OrbError("Yahoo has no data for the NIFTY 50 index: %s" % (err.get("description") or "unknown"))
+        raise OrbError("Yahoo has no data for %s: %s" % (underlying, err.get("description") or "unknown"))
     r = res[0] or {}
     meta = r.get("meta") or {}
     q = ((r.get("indicators") or {}).get("quote") or [{}])[0] or {}
@@ -387,8 +397,9 @@ def parse_yahoo_chart(text):
     return {"source": "yahoo", "bars": bars, "data_time": meta.get("regularMarketTime")}
 
 
-def fetch_yahoo_bars():
-    return parse_yahoo_chart(yahoo_get("/v8/finance/chart/%s?range=1d&interval=1m" % NIFTY_YAHOO))
+def fetch_yahoo_bars(underlying="NIFTY"):
+    ysym = yahoo_symbol(underlying)
+    return parse_yahoo_chart(yahoo_get("/v8/finance/chart/%s?range=1d&interval=1m" % ysym), underlying)
 
 
 # ---------------------------------------------------------------- broker (Dhan) bars, LTP, option chain, expiry
@@ -618,6 +629,8 @@ def validate_config(cfg):
         raise OrbError("expiry_weekday wants 0 (Monday) to 6 (Sunday)")
     if not (isinstance(cfg["cost_points"], (int, float)) and cfg["cost_points"] >= 0):
         raise OrbError("cost_points wants a number of index points, not %r" % (cfg["cost_points"],))
+    if not str(cfg.get("underlying") or "").strip():
+        raise OrbError("underlying can't be empty")
 
 
 def write_config(cfg, path=CONFIG_PATH):
@@ -646,16 +659,18 @@ def read_json(path, default=None):
         return default
 
 
-def day_path(day):
-    return os.path.join(DAY_DIR, "day-%s.json" % day.isoformat())
+def day_path(day, underlying="NIFTY"):
+    u = str(underlying).strip().upper()
+    name = ("day-%s.json" % day.isoformat()) if u == "NIFTY" else ("day-%s-%s.json" % (u, day.isoformat()))
+    return os.path.join(DAY_DIR, name)
 
 
-def read_day(day):
-    return read_json(day_path(day), {"date": day.isoformat(), "fills": {}})
+def read_day(day, underlying="NIFTY"):
+    return read_json(day_path(day, underlying), {"date": day.isoformat(), "underlying": underlying, "fills": {}})
 
 
-def write_day(day, doc):
-    write_json(day_path(day), doc)
+def write_day(day, doc, underlying="NIFTY"):
+    write_json(day_path(day, underlying), doc)
 
 
 def append_trade(trade):
@@ -821,8 +836,15 @@ def resolve_expiry(cfg, day, expiry_file=None):
     delta = (wd - day.weekday()) % 7
     this_week = day + datetime.timedelta(days=delta)
     exp = this_week if mode == "this_week" else this_week + datetime.timedelta(days=7)
-    return exp.isoformat(), ("a guess (weekday %d): confirm the real weekly expiry against your Dhan MCP's "
-                             "expiry list before trusting it" % wd)
+    is_index = str(cfg["underlying"]).strip().upper() in INDEX_YAHOO
+    if is_index:
+        note = ("a guess (weekday %d): confirm the real weekly expiry against your Dhan MCP's "
+                 "expiry list before trusting it" % wd)
+    else:
+        note = ("a WEEKLY-expiry guess (weekday %d), but most individual stocks only have MONTHLY "
+                 "F&O expiry (the last Thursday of the month), not weekly - pass --broker-expiry so "
+                 "this comes from Dhan's real expiry list instead of guessing wrong" % wd)
+    return exp.isoformat(), note
 
 
 def build_option(ev, cfg, day, chain_file=None, expiry_file=None):
@@ -866,8 +888,10 @@ def order_qty(cfg):
     return int(cfg["lots"])
 
 
-def already_logged(day):
-    return any(t.get("date") == day.isoformat() for t in read_json(TRADES_PATH, []))
+def already_logged(day, underlying="NIFTY"):
+    u = str(underlying).strip().upper()
+    return any(t.get("date") == day.isoformat() and str(t.get("underlying", "NIFTY")).upper() == u
+               for t in read_json(TRADES_PATH, []))
 
 
 def pnl(entry_opt_price, exit_opt_price, entry_idx, exit_idx, side, lots, lot_size, cost_points):
@@ -955,17 +979,19 @@ def decide(ev, day_doc, cfg, day, chain_file=None, expiry_file=None, ltp_file=No
         p = pnl(ef["price"], xf["price"], ef["index_price"], xf["index_price"], ef["side"],
                 cfg["lots"], cfg.get("lot_size"), cfg["cost_points"])
         view["pnl"] = p
-        # One trade a day (rule 6): dedupe against the log itself, not an in-memory flag, so a `check`
-        # run without --write (or re-run after one) never double-counts the same day's trade.
-        if not already_logged(day):
-            append_trade({"date": day.isoformat(), "side": ef["side"], "option": option, "entry": ef,
-                          "exit": xf, "opening_range": ev.get("range"), "pnl": p, "mode": view["mode"]})
+        # One trade a day per underlying (rule 6): dedupe against the log itself, not an in-memory
+        # flag, so a `check` run without --write (or re-run after one) never double-counts the
+        # same day's trade.
+        if not already_logged(day, cfg["underlying"]):
+            append_trade({"date": day.isoformat(), "underlying": cfg["underlying"], "side": ef["side"],
+                          "option": option, "entry": ef, "exit": xf, "opening_range": ev.get("range"),
+                          "pnl": p, "mode": view["mode"]})
     return view, ticket
 
 
 # ---------------------------------------------------------------- CLI: check
 
-def _bars_from_flags(a):
+def _bars_from_flags(a, underlying="NIFTY"):
     if a.broker_bars:
         return load_broker_bars(a.broker_bars)
     if a.offline:
@@ -974,24 +1000,27 @@ def _bars_from_flags(a):
         c = broker_candles(doc)
         if c is not None:
             return {"source": "offline", "bars": c, "data_time": None}
-        return parse_yahoo_chart(json.dumps(doc))
-    return fetch_yahoo_bars()
+        return parse_yahoo_chart(json.dumps(doc), underlying)
+    return fetch_yahoo_bars(underlying)
 
 
 def cmd_check(a):
     cfg = read_config()
+    if a.symbol:
+        cfg = dict(cfg)
+        cfg["underlying"] = a.symbol.strip().upper()
     now = parse_now(a.now)
     day = to_ist(now).date()
-    chart = _bars_from_flags(a)
+    chart = _bars_from_flags(a, cfg["underlying"])
     load_holidays(fetch=not a.no_fetch)
     ev = evaluate(chart["bars"], now, cfg)
-    day_doc = read_day(day)
+    day_doc = read_day(day, cfg["underlying"])
     view, ticket = decide(ev, day_doc, cfg, day, a.broker_chain, a.broker_expiry, a.broker_ltp, a.premium)
     view["data_source"] = chart["source"]
     view["pending_order"] = ticket
     day_doc["last_view"] = view
     if a.write:
-        write_day(day, day_doc)
+        write_day(day, day_doc, cfg["underlying"])
     if a.json:
         print(json.dumps(view, indent=2, ensure_ascii=False))
     else:
@@ -1041,9 +1070,10 @@ def describe(v):
 
 
 def cmd_fill(a):
+    underlying = (a.symbol or read_config()["underlying"]).strip().upper()
     now = parse_now(a.now)
     day = to_ist(now).date()
-    day_doc = read_day(day)
+    day_doc = read_day(day, underlying)
     fills = day_doc.setdefault("fills", {})
     if not fills.get("option"):
         print("no option leg is pending for %s yet: run `check` first" % day.isoformat(), file=sys.stderr)
@@ -1074,7 +1104,7 @@ def cmd_fill(a):
         fill["index_price"] = last_view["exit"]["index_price"]
         fill["reason"] = last_view["exit"]["reason"]
     fills[leg] = fill
-    write_day(day, day_doc)
+    write_day(day, day_doc, underlying)
     print("recorded the %s fill for %s: %s at %s. Run `check --write` again to refresh the dashboard."
           % (leg, day.isoformat(), a.status, inr(a.price)))
     return 0
@@ -1089,6 +1119,8 @@ def cmd_config_show(a):
 
 def cmd_config_set(a):
     cfg = read_config()
+    if a.underlying is not None:
+        cfg["underlying"] = a.underlying.strip().upper()
     if a.or_minutes is not None:
         cfg["or_minutes"] = a.or_minutes
     if a.or_start is not None:
@@ -1105,6 +1137,8 @@ def cmd_config_set(a):
         cfg["lots"] = a.lots
     if a.lot_size is not None:
         cfg["lot_size"] = a.lot_size
+    if a.strike_step is not None:
+        cfg["strike_step"] = a.strike_step
     if a.expiry is not None:
         cfg["expiry_mode"] = a.expiry
     if a.cost_points is not None:
@@ -1139,6 +1173,9 @@ def cmd_mode_set(a):
 
 def cmd_trades(a):
     trades = read_json(TRADES_PATH, [])
+    if a.symbol:
+        sym = a.symbol.strip().upper()
+        trades = [t for t in trades if str(t.get("underlying", "NIFTY")).upper() == sym]
     if not a.all:
         today = to_ist(parse_now(a.now)).date().isoformat()
         trades = [t for t in trades if t["date"] == today]
@@ -1152,8 +1189,8 @@ def cmd_trades(a):
     for t in trades:
         amt = (t.get("pnl") or {}).get("amount")
         total += amt or 0.0
-        print("%s  %s %s %s  entry %s exit %s  P&L %s" % (
-            t["date"], t["option"]["type"], t["option"]["strike"], t["side"],
+        print("%s  %s %s %s %s  entry %s exit %s  P&L %s" % (
+            t["date"], t.get("underlying", "NIFTY"), t["option"]["type"], t["option"]["strike"], t["side"],
             inr(t["entry"]["price"]), inr(t["exit"]["price"]), inr(amt) if amt is not None else "n/a"))
     print("Total: %s" % inr(total))
     return 0
@@ -1218,7 +1255,7 @@ DASHBOARD_TEMPLATE = """<!DOCTYPE html>
     </div>
   </div>
   <div class="card" style="margin-top:16px;">
-    <strong>NIFTY 50 &mdash; today</strong>
+    <strong id="chartTitle">today</strong>
     <svg id="chart" viewBox="0 0 800 220" preserveAspectRatio="none"></svg>
   </div>
   <div class="grid" style="margin-top:16px;">
@@ -1259,6 +1296,7 @@ function render(d){
   modeEl.textContent = (v.mode||"paper").toUpperCase();
   modeEl.className = v.mode === "live" ? "mode-live" : "mode-paper";
   document.getElementById("reason").textContent = v.reason || v.note || "";
+  document.getElementById("chartTitle").textContent = (cfg.underlying || "NIFTY") + " \u2014 today";
   const facts = [];
   if (v.range) facts.push(row([{v:"Opening range"},{v:v.or_start+"-"+v.or_end}]));
   if (v.range) facts.push(row([{v:"Range high / low"},{v:fmtInr(v.range.high)+" / "+fmtInr(v.range.low)}]));
@@ -1393,11 +1431,13 @@ if (LIVE_API) setInterval(load, 5000);
 
 def dashboard_payload(day, cfg):
     # serve/dashboard never fetch data or talk to a broker themselves: they only show what the last
-    # `check --write` already saved to trader-in/orb/day-<date>.json.
-    day_doc = read_day(day)
+    # `check --write` already saved to trader-in/orb/day-<date>.json (or day-<SYMBOL>-<date>.json).
+    day_doc = read_day(day, cfg["underlying"])
     view = day_doc.get("last_view") or {"date": day.isoformat(), "status": "waiting", "mode":
                                         "paper" if cfg["paper"] else "live", "chart": []}
-    trades = [t for t in read_json(TRADES_PATH, []) if t["date"] == day.isoformat()]
+    sym = str(cfg["underlying"]).strip().upper()
+    trades = [t for t in read_json(TRADES_PATH, [])
+              if t["date"] == day.isoformat() and str(t.get("underlying", "NIFTY")).upper() == sym]
     return {"view": view, "config": cfg, "trades": trades}
 
 
@@ -1414,6 +1454,9 @@ def render_dashboard_html(payload, live_api):
 
 def cmd_dashboard(a):
     cfg = read_config()
+    if a.symbol:
+        cfg = dict(cfg)
+        cfg["underlying"] = a.symbol.strip().upper()
     day = to_ist(parse_now(a.now)).date()
     payload = dashboard_payload(day, cfg)
     html = render_dashboard_html(payload, live_api=False)
@@ -1434,9 +1477,17 @@ def cmd_dashboard(a):
 
 class OrbHandler(http.server.BaseHTTPRequestHandler):
     server_version = "india-orb/1.0"
+    symbol = None  # set by cmd_serve's --symbol; overrides config's underlying for this server only
 
     def log_message(self, fmt, *args):
         pass
+
+    def _cfg(self):
+        cfg = read_config()
+        if self.symbol:
+            cfg = dict(cfg)
+            cfg["underlying"] = self.symbol
+        return cfg
 
     def _json(self, code, doc):
         body = json.dumps(doc, ensure_ascii=False).encode("utf-8")
@@ -1448,7 +1499,7 @@ class OrbHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path in ("/", "/index.html"):
-            cfg = read_config()
+            cfg = self._cfg()
             day = to_ist(utc_now()).date()
             html = render_dashboard_html(dashboard_payload(day, cfg), live_api=True).encode("utf-8")
             self.send_response(200)
@@ -1457,7 +1508,7 @@ class OrbHandler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(html)
         elif self.path == "/api/state":
-            cfg = read_config()
+            cfg = self._cfg()
             day = to_ist(utc_now()).date()
             self._json(200, dashboard_payload(day, cfg))
         else:
@@ -1513,6 +1564,7 @@ class OrbHandler(http.server.BaseHTTPRequestHandler):
 
 
 def cmd_serve(a):
+    OrbHandler.symbol = a.symbol.strip().upper() if a.symbol else None
     with socketserver.TCPServer((a.bind, a.port), OrbHandler) as httpd:
         print("india-orb dashboard: http://%s:%d/  (Ctrl+C to stop)" % (a.bind or "127.0.0.1", a.port))
         try:
@@ -1529,6 +1581,8 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("check", help="advance today's algo one step")
+    c.add_argument("--symbol", help="an NSE symbol to trade instead of the config default, e.g. FIVESTAR "
+                   "(index names like NIFTY/BANKNIFTY also work)")
     c.add_argument("--broker-bars", action="append", help="a saved Dhan 1-minute candle file (repeatable)")
     c.add_argument("--broker-chain", help="a saved Dhan option-chain file (for the ATM strike's price/security id)")
     c.add_argument("--broker-expiry", help="a saved Dhan expiry-list file")
@@ -1542,6 +1596,7 @@ def main(argv=None):
     c.set_defaults(func=cmd_check)
 
     f = sub.add_parser("fill", help="record a broker fill for the pending leg")
+    f.add_argument("--symbol", help="the symbol this fill is for (default: the config underlying)")
     f.add_argument("--leg", choices=("entry", "exit"), required=True)
     f.add_argument("--price", type=float, required=True)
     f.add_argument("--order-id")
@@ -1555,6 +1610,7 @@ def main(argv=None):
     s = cfgsub.add_parser("show")
     s.set_defaults(func=cmd_config_show)
     st = cfgsub.add_parser("set")
+    st.add_argument("--underlying", help="the default symbol to trade, e.g. NIFTY or FIVESTAR")
     st.add_argument("--or-minutes", type=int, dest="or_minutes")
     st.add_argument("--or-start", dest="or_start")
     st.add_argument("--buffer", type=float, dest="buffer")
@@ -1563,6 +1619,8 @@ def main(argv=None):
     st.add_argument("--no-new-trade-after", dest="no_new_trade_after")
     st.add_argument("--lots", type=int)
     st.add_argument("--lot-size", type=int, dest="lot_size")
+    st.add_argument("--strike-step", type=float, dest="strike_step",
+                     help="the strike spacing for ATM rounding (NIFTY's 50 is wrong for most stocks)")
     st.add_argument("--expiry", choices=EXPIRY_MODES)
     st.add_argument("--cost-points", type=float, dest="cost_points")
     st.set_defaults(func=cmd_config_set)
@@ -1576,18 +1634,21 @@ def main(argv=None):
     mset.set_defaults(func=cmd_mode_set)
 
     t = sub.add_parser("trades", help="today's trades and total (or --all)")
+    t.add_argument("--symbol", help="only this symbol's trades (default: every symbol)")
     t.add_argument("--all", action="store_true")
     t.add_argument("--json", action="store_true")
     t.add_argument("--now")
     t.set_defaults(func=cmd_trades)
 
     d = sub.add_parser("dashboard", help="write the dashboard HTML (static; open it in a browser)")
+    d.add_argument("--symbol", help="the symbol to show instead of the config default")
     d.add_argument("--out")
     d.add_argument("--write", action="store_true")
     d.add_argument("--now")
     d.set_defaults(func=cmd_dashboard)
 
     sv = sub.add_parser("serve", help="a local live dashboard with settings and the paper/live switch")
+    sv.add_argument("--symbol", help="the symbol this server shows instead of the config default")
     sv.add_argument("--port", type=int, default=8787)
     sv.add_argument("--bind", default="127.0.0.1")
     sv.set_defaults(func=cmd_serve)
