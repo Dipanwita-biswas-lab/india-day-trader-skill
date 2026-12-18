@@ -84,7 +84,10 @@ class Repo(unittest.TestCase):
         for s in SKILLS:
             folder = os.path.join(ROOT, s)
             for f in os.listdir(folder):
-                with open(os.path.join(folder, f), encoding="utf-8", errors="replace") as fh:
+                path = os.path.join(folder, f)
+                if not os.path.isfile(path):   # e.g. a __pycache__ left by a local test run
+                    continue
+                with open(path, encoding="utf-8", errors="replace") as fh:
                     text = fh.read()
                 for old in US_ONLY:
                     self.assertNotIn(old, text, "%s/%s: %s" % (s, f, old))
