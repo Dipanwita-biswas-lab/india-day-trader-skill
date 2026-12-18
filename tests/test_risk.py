@@ -92,7 +92,7 @@ KITE_INST = os.path.join(SHARED, "kite-instruments-RELIANCE-2026-10-23.json")
 
 class TheExample(unittest.TestCase):
     def test_the_reliance_order_passes_every_check(self):
-        res = check.check([rel()], cfg(), now=at(NOW), sec_list=SEC, fo=FO)
+        res = check.check([rel()], cfg(), now=at(NOW), sec_list=SEC, fo=FO, sector_map={})
         r = res["results"][0]
         self.assertEqual(r["verdict"], "PASS", r["reasons"])
         self.assertEqual((r["cas"], r["square_off"], r["session_close"], r["price_source"]),
@@ -401,6 +401,87 @@ class Exits(unittest.TestCase):
         res = check.check([rel(), sell()], cfg(), now=at(NOW))
         self.assertEqual(verdicts(res), ["PASS", "PASS"])
         self.assertEqual(res["results"][1]["kind"], "exit")
+
+
+class SectorConcentration(unittest.TestCase):
+    MAP = {"RELIANCE": "Oil Gas & Consumable Fuels", "ONGC": "Oil Gas & Consumable Fuels",
+           "IOC": "Oil Gas & Consumable Fuels", "INFY": "Information Technology"}
+    PF = {"cash": 100000.0, "positions": [
+        {"ticker": "RELIANCE", "shares": 10, "lots": [{"date": TODAY, "shares": 10, "cost": 12278.0}]},
+        {"ticker": "ONGC", "shares": 10, "lots": [{"date": TODAY, "shares": 10, "cost": 2500.0}]}]}
+
+    def ioc(self, **over):
+        return dict(entry("IOC", 10, 100.0, 95.0, 110.0), **over)
+
+    def test_a_third_same_sector_position_is_blocked(self):
+        res = check.check([self.ioc()], cfg(), portfolio=self.PF, now=at(NOW), sector_map=self.MAP)
+        r = res["results"][0]
+        self.assertEqual(r["verdict"], "BLOCK")
+        self.assertIn("sector: already holding 2 position(s) in Oil Gas & Consumable Fuels (ONGC, RELIANCE), "
+                      "at or over your 2-position-per-sector cap", r["reasons"])
+
+    def test_a_second_same_sector_position_is_only_an_info_note(self):
+        pf = {"cash": 100000.0, "positions": self.PF["positions"][:1]}   # RELIANCE only
+        res = check.check([self.ioc()], cfg(), portfolio=pf, now=at(NOW), sector_map=self.MAP)
+        r = res["results"][0]
+        self.assertEqual(r["verdict"], "PASS", r["reasons"])
+        self.assertIn("sector: IOC is Oil Gas & Consumable Fuels, already holding 1 of your 2-per-sector cap "
+                      "(RELIANCE)", r["info"])
+
+    def test_a_different_sector_is_unaffected(self):
+        res = check.check([entry("INFY", 10, 1500.0, 1495.0, 1600.0)], cfg(), portfolio=self.PF, now=at(NOW),
+                          sector_map=self.MAP)
+        self.assertEqual(verdicts(res), ["PASS"], res["results"][0]["reasons"])
+
+    def test_a_symbol_outside_the_map_is_unchecked_not_blocked(self):
+        res = check.check([entry("NOTINDEX", 10, 100.0, 95.0, 110.0)], cfg(), portfolio=self.PF, now=at(NOW),
+                          sector_map=self.MAP)
+        r = res["results"][0]
+        self.assertEqual(r["verdict"], "PASS", r["reasons"])
+        self.assertIn("sector of NOTINDEX unknown (not in the sector map): sector concentration not checked",
+                      r["info"])
+
+    def test_no_sector_map_at_all_is_a_top_level_warning_only(self):
+        res = check.check([self.ioc()], cfg(), portfolio=self.PF, now=at(NOW))
+        self.assertEqual(verdicts(res), ["PASS"])
+        self.assertIn("no sector map (trader-in/sector_map.json, tools/sector/sector.py build): sector "
+                      "concentration was not checked", res["warnings"])
+
+    def test_a_cap_of_zero_turns_the_check_off(self):
+        res = check.check([self.ioc()], cfg(max_positions_per_sector=0), portfolio=self.PF, now=at(NOW),
+                          sector_map=self.MAP)
+        self.assertEqual(verdicts(res), ["PASS"])
+
+    def test_sells_are_never_checked(self):
+        res = check.check([sell(sym="RELIANCE", qty=10)], cfg(), portfolio=self.PF, now=at(NOW),
+                          sector_map=self.MAP)
+        self.assertEqual(verdicts(res), ["PASS"])
+
+    def test_load_sector_map_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "sector_map.json")
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump({"map": {"reliance": "Oil Gas & Consumable Fuels"}}, fh)
+            self.assertEqual(check.load_sector_map(p), {"RELIANCE": "Oil Gas & Consumable Fuels"})
+        self.assertEqual(check.load_sector_map(os.path.join(d, "missing.json")), {})
+
+    def test_cli_sector_map_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            sm = os.path.join(d, "sector_map.json")
+            with open(sm, "w", encoding="utf-8") as fh:
+                json.dump({"map": self.MAP}, fh)
+            pf = os.path.join(d, "portfolio.json")
+            with open(pf, "w", encoding="utf-8") as fh:
+                json.dump(self.PF, fh)
+            none = os.path.join(d, "none")
+            out = os.path.join(d, "risk.json")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = check.main(["--orders", ORDERS_PATH, "--config", CFG_PATH, "--portfolio", pf,
+                                   "--prices", none, "--state", none, "--sec-list", SEC_PATH,
+                                   "--holidays", HOL_PATH, "--sector-map", sm, "--now", NOW, "--out", out])
+            self.assertEqual(code, 0)
+            self.assertIn("already holding 1 of your 2-per-sector cap (ONGC)", buf.getvalue())
 
 
 class Cli(unittest.TestCase):
