@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "india-day-trader-skill",
-      "description": "Eleven Claude skills for day trading NSE and BSE stocks: a chart scanner, a corporate-announcements monitor, an entry timer, an exit planner, a time machine that replays 10,000 sessions, a risk manager with circuit limits, a budget manager that counts Indian charges, a Zerodha order executor (paper by default, never without your yes), price alerts, a quarterly-results analyst and an insider and bulk-deal tracker.",
+      "description": "Twelve Claude skills for day trading NSE and BSE stocks: a chart scanner, a corporate-announcements monitor, an entry timer, an exit planner, a time machine that replays 10,000 sessions, a risk manager with circuit limits, a budget manager that counts Indian charges, a Zerodha order executor (paper by default, never without your yes), price alerts, a quarterly-results analyst, an insider and bulk-deal tracker, and a Dhan-powered Opening Range Breakout algo with its own dashboard and paper/live switch.",
       "source": "./",
       "category": "productivity"
     }

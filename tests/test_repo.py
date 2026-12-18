@@ -7,13 +7,13 @@ from _load import ROOT
 
 SKILLS = ["india-scanner", "india-news", "india-entry", "india-exit", "india-timemachine",
           "india-risk", "india-budget", "india-broker", "india-alerts", "india-analyst",
-          "india-insiders"]
-ABOUT = ("11 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, "
-         "track corporate announcements, time every entry and exit, and replay every outcome before "
-         "you risk a rupee.")
+          "india-insiders", "india-orb"]
+ABOUT = ("12 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, "
+         "track corporate announcements, time every entry and exit, run your own opening-range-breakout "
+         "algo with a dashboard, and replay every outcome before you risk a rupee.")
 # skills on the way to an order carry the safety block
 ORDER_PATH = ["india-scanner", "india-entry", "india-exit", "india-timemachine", "india-budget",
-              "india-insiders", "india-risk", "india-broker", "india-alerts"]
+              "india-insiders", "india-risk", "india-broker", "india-alerts", "india-orb"]
 US_ONLY = ["trader/plan.json", "trader/orders.json", "place_stock_order", "New York time"]
 
 
@@ -84,10 +84,9 @@ class Repo(unittest.TestCase):
         for s in SKILLS:
             folder = os.path.join(ROOT, s)
             for f in os.listdir(folder):
-                path = os.path.join(folder, f)
-                if not os.path.isfile(path):   # e.g. a __pycache__ left by a local test run
-                    continue
-                with open(path, encoding="utf-8", errors="replace") as fh:
+                if not os.path.isfile(os.path.join(folder, f)):
+                    continue   # e.g. __pycache__, left behind by a module import earlier in the run
+                with open(os.path.join(folder, f), encoding="utf-8", errors="replace") as fh:
                     text = fh.read()
                 for old in US_ONLY:
                     self.assertNotIn(old, text, "%s/%s: %s" % (s, f, old))

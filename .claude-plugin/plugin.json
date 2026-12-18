@@ -1,7 +1,7 @@
 {
   "name": "india-day-trader-skill",
-  "description": "11 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, track corporate announcements, time every entry and exit, and replay every outcome before you risk a rupee.",
-  "version": "1.0.0",
+  "description": "12 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, track corporate announcements, time every entry and exit, run your own opening-range-breakout algo with a dashboard, and replay every outcome before you risk a rupee.",
+  "version": "1.1.0",
   "author": {
     "name": "india-day-trader-skill contributors"
   },
@@ -14,8 +14,10 @@
     "bse",
     "indian-stock-market",
     "zerodha",
+    "dhan",
     "opening-range-breakout",
-    "paper-trading"
+    "paper-trading",
+    "algo-trading"
   ],
   "skills": "./"
 }

@@ -1,6 +1,6 @@
 # The Day Trader skill, India edition
 
-11 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, track corporate announcements, time every entry and exit, and replay every outcome before you risk a rupee.
+12 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, track corporate announcements, time every entry and exit, run your own opening-range-breakout algo with a dashboard, and replay every outcome before you risk a rupee.
 
 A port of [Jake Schincariol's day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill)
 (MIT) to the Indian market: IST and NSE holidays, NSE tick sizes and circuit
@@ -11,7 +11,9 @@ Congress tracker.
 Free, MIT, no API key for the data. The tools are plain Python that read free
 public data: Yahoo Finance charts (`.NS` / `.BO`), NSE's archive files, NSE's
 corporate filings and Google News. Nothing in this pack places an order on its
-own. Paper trading is the default.
+own: `/india-broker` sends Zerodha orders and `/india-orb` sends Dhan orders,
+both only through Claude's own connector approval, and only after your yes.
+Paper trading is the default.
 
 ## Install
 
@@ -67,7 +69,7 @@ Set every Kite order tool (`place_order`, `modify_order`,
 `cancel_order`, `place_gtt_order`...) to "Needs approval", never "Always
 allow".
 
-## The eleven
+## The twelve
 
 | command | job | what it does |
 | --- | --- | --- |
@@ -82,6 +84,7 @@ allow".
 | `/india-alerts` | Price Alerts | Rings on the stop, the target, flat-by, the 09:15 bell and circuit levels. |
 | `/india-analyst` | Results Analyst | Reads quarterly results straight from the XBRL files filed with NSE and sums up what changed. |
 | `/india-insiders` | Insider Tracker | SEBI PIT trades by promoters and directors, and NSE bulk and block deals by big investors (Kacholia, Kedia, funds). |
+| `/india-orb` | ORB Algo + Dashboard | Runs your own Opening Range Breakout rules on the NIFTY 50 index through a connected Dhan MCP: ATM weekly options, one trade a day, a fixed stop, a settings panel and a paper/live switch that asks you to confirm. |
 
 ## How to use it
 
@@ -143,6 +146,8 @@ python3 india-alerts/alerts.py add --from-plan                       # stop, tar
 python3 india-alerts/alerts.py check --price RELIANCE=1227.8         # a Kite get_ltp price, or Yahoo
 python3 india-analyst/results.py RELIANCE                            # quarters, growth, EPS
 python3 india-insiders/insiders.py deals --investor kacholia         # bulk and block deals
+python3 india-orb/orb.py check --write                               # advance today's ORB algo one step
+python3 india-orb/orb.py serve --port 8787                           # the ORB dashboard: settings + paper/live switch
 ```
 
 ```bash
@@ -227,6 +232,7 @@ india-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
 india-alerts/      SKILL.md, alerts.py, alerts.example.json
 india-analyst/     SKILL.md, results.py, metrics.example.json
 india-insiders/    SKILL.md, insiders.py
+india-orb/         SKILL.md, orb.py, config.example.json
 tests/             unittest suite + offline fixtures
 ```
 
