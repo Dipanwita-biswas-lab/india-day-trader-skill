@@ -18,6 +18,7 @@ CONTRACT_CFG = {
     "budget": 50000, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_inr": 40000, "min_order_inr": 100,
     "max_loss_per_trade_inr": 500, "max_daily_loss_inr": 1500, "max_trades_per_day": 3, "max_orders_per_day": 10,
     "min_reward_risk": 1.0, "require_stop": True,
+    "max_positions_per_sector": 2, "max_consecutive_losses": 2,
     "no_entries_before": "09:30", "no_entries_after": "14:45", "flat_by": "auto",
     "product": "MIS", "exchange": "NSE", "broker": "zerodha", "paper": True, "blocked": [],
     "allow_options": False, "allow_margin": False, "allow_short": False,
