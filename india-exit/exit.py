@@ -1257,11 +1257,20 @@ def describe(plan):
 def cmd_plan(a):
     now = parse_now(a.now)
     plan, warnings = build_plan(a, now)
+    per_symbol = None
     if a.write:
         d = os.path.dirname(a.write)
         if d:
             os.makedirs(d, exist_ok=True)
         with open(a.write, "w", encoding="utf-8") as fh:
+            json.dump(plan, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+        # Also keep a per-symbol copy (plan-<SYMBOL>.json) next to the default file: the
+        # single trader-in/plan.json is overwritten by each new plan, so holding more than
+        # one symbol's plan at once (a swing bucket alongside a day trade, say) needs its
+        # own filename for india-timemachine, india-perflog and anything else to find later.
+        per_symbol = os.path.join(d or ".", "plan-%s.json" % plan["symbol"])
+        with open(per_symbol, "w", encoding="utf-8") as fh:
             json.dump(plan, fh, indent=2, ensure_ascii=False)
             fh.write("\n")
     if a.json:
@@ -1272,7 +1281,7 @@ def cmd_plan(a):
     for w in warnings:
         print("Note: " + w)
     if a.write:
-        print("Wrote %s." % a.write)
+        print("Wrote %s (and %s)." % (a.write, per_symbol))
     print("Next: /india-timemachine replays it, then /india-budget sizes it to your max loss "
           "(charges included). Nothing was placed.")
     return 0

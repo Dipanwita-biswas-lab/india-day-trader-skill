@@ -1065,16 +1065,24 @@ def run_plan(a, cfg):
                          "only, so they are not used (NSE tick table instead)." % (kday, pday))
     s = size_trade(plan, cfg, a.budget, limit, price, cash, today, price_source, fo, a.cas, kinst)
     order = entry_order(s)
+    per_symbol = None
     if order and a.write:
         src = "trader-in/plan.json (%s %s %s)" % (s["symbol"], s["setup"] or "plan", s["date"] or today)
         write_orders(a.write, [order], cfg, src, now)
+        # Also keep a per-symbol copy (orders-<SYMBOL>.json) next to the default file, for the
+        # same reason india-exit keeps plan-<SYMBOL>.json: the single trader-in/orders.json is
+        # overwritten by each new sizing, so india-perflog (and anything else reading the
+        # charges this run estimated) needs a filename that survives sizing a different symbol.
+        d = os.path.dirname(a.write)
+        per_symbol = os.path.join(d or ".", "orders-%s.json" % s["symbol"])
+        write_orders(per_symbol, [order], cfg, src, now)
     if a.json:
         print(json.dumps({"sizing": s, "orders": [order] if order else [], "notes": notes}, indent=2,
                          ensure_ascii=False))
     else:
         print(plan_report(s, order, notes))
         if order and a.write:
-            print("Wrote 1 proposed order (entry + exit plan) to %s" % a.write)
+            print("Wrote 1 proposed order (entry + exit plan) to %s (and %s)" % (a.write, per_symbol))
     return 0 if order else 1
 
 
