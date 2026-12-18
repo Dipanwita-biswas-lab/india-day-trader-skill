@@ -44,6 +44,9 @@ What blocks an entry (on top):
 
   blocked       a symbol on your "blocked" list
   series        BE / BZ (trade-to-trade) with product MIS: no intraday allowed
+  sector        the symbol's NSE NIFTY 500 sector (--sector-map) already has
+                max_positions_per_sector positions open (default 2): a 3rd is blocked.
+                Unknown without a sector map; unchecked for a symbol outside the NIFTY 500
   circuit       the entry at or within 1% of the upper circuit: Kite's limits for today
                 (--broker-instrument) win, else NSE's band on the previous close
   size          under min_order_inr, over max_order_inr
@@ -80,7 +83,7 @@ import sys
 DEFAULTS = {
     "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_inr": 40000,
     "min_order_inr": 100, "max_loss_per_trade_inr": 500, "max_daily_loss_inr": 1500, "max_trades_per_day": 3,
-    "max_orders_per_day": 10, "min_reward_risk": 1.0, "require_stop": True,
+    "max_orders_per_day": 10, "min_reward_risk": 1.0, "require_stop": True, "max_positions_per_sector": 2,
     "no_entries_before": "09:30", "no_entries_after": "14:45", "flat_by": "auto",
     "product": "MIS", "exchange": "NSE", "broker": "zerodha",
     "paper": True, "blocked": [], "allow_options": False, "allow_margin": False, "allow_short": False,
@@ -542,6 +545,20 @@ def load_sec_list(path):
     return out
 
 
+def load_sector_map(path):
+    """trader-in/sector_map.json (tools/sector/sector.py's build) -> {SYMBOL: sector}, or {} if the
+    file is missing or unreadable - a symbol outside the NIFTY 500 is simply not a key, never guessed."""
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        m = doc.get("map")
+        return {str(k).upper(): v for k, v in m.items()} if isinstance(m, dict) else {}
+    except (json.JSONDecodeError, OSError, AttributeError):
+        return {}
+
+
 def exit_core(order):
     """The parts of the exit plan that reach Kite (last_price is filled in at placement, so it is left out)."""
     ep = order.get("exit_plan") if isinstance(order.get("exit_plan"), dict) else None
@@ -626,7 +643,7 @@ def kind_guess(order, acct, sym, q):
 
 def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None,
           sec_list=None, prev_close=None, holidays=None, broker_ltp=None, broker_inst=None, broker_day=None,
-          fo=None, cas_flag=None, price_sources=None):
+          fo=None, cas_flag=None, price_sources=None, sector_map=None):
     """Pure function. Returns {"results": [...], "pass": n, "block": n, "warnings": [...]}.
 
     now          naive UTC (default: the real clock); its IST date is "today"
@@ -638,7 +655,11 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     broker_inst    {"NSE:SYM": {tick, lower, upper}} from a broker instrument lookup (e.g. Kite's search_instruments) for broker_day (used only when
                  broker_day is today: the circuit limits are for one day)
     fo, cas_flag the NSE F&O list (set) and --cas yes|no: closing-auction (CAS) session rules per symbol
-    price_sources {SYM: "broker" | "yahoo"} for the prices in prices.json (default yahoo)"""
+    price_sources {SYM: "broker" | "yahoo"} for the prices in prices.json (default yahoo)
+    sector_map   {SYM: sector} from tools/sector/sector.py's build (trader-in/sector_map.json);
+                 None = not checked (a warning). A symbol missing from a map that IS given is simply
+                 outside the NIFTY 500: unchecked for that one symbol, no warning (too common to say
+                 every time)."""
     c = dict(DEFAULTS)
     c.update(cfg or {})
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
@@ -677,6 +698,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     if sec_list is None:
         top_warn.append("no NSE security list (trader-in/sec_list.csv): series (BE/BZ) and price bands "
                         "were not checked")
+    if sector_map is None:
+        top_warn.append("no sector map (trader-in/sector_map.json, tools/sector/sector.py build): "
+                        "sector concentration was not checked")
     top_warn.extend(win_warns)
 
     def fresh(sym, exch="NSE"):
@@ -832,6 +856,22 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         # blocked list, series, circuit, size
         if sym in blocked:
             later.append("blocked: %s is on your blocked list" % sym)
+        if kind == "entry" and side == "buy":
+            sec_name = sector_map.get(sym) if sector_map is not None else None
+            if sector_map is not None and sec_name is None:
+                info.append("sector of %s unknown (not in the sector map): sector concentration not "
+                            "checked" % sym)
+            elif sec_name is not None:
+                cap_sec = int(c.get("max_positions_per_sector") or 0)
+                if cap_sec:
+                    mates = sorted(s for s, qty in acct["shares"].items()
+                                   if s != sym and qty > 1e-9 and sector_map.get(s) == sec_name)
+                    if len(mates) >= cap_sec:
+                        later.append("sector: already holding %d position(s) in %s (%s), at or over your "
+                                     "%d-position-per-sector cap" % (len(mates), sec_name, ", ".join(mates), cap_sec))
+                    elif mates:
+                        info.append("sector: %s is %s, already holding %d of your %d-per-sector cap (%s)"
+                                    % (sym, sec_name, len(mates), cap_sec, ", ".join(mates)))
         sec = (sec_list or {}).get(sym) if sec_list is not None else None
         series = str(plan.get("series") or (sec or {}).get("series") or "").upper()
         if series in ("BE", "BZ") and product == "MIS" and side == "buy":
@@ -1170,6 +1210,8 @@ def main(argv=None):
                     help="a saved broker instrument-lookup answer, e.g. Kite's search_instruments: today's circuit limits and tick")
     ap.add_argument("--fo-list", default="trader-in/fo_list.txt",
                     help="NSE F&O symbols (CAS stocks): trader-in/fo_list.txt or fo_mktlots.csv")
+    ap.add_argument("--sector-map", default="trader-in/sector_map.json",
+                    help="NSE NIFTY 500 sector per symbol, from tools/sector/sector.py build")
     ap.add_argument("--cas", choices=["yes", "no"], help="override: is this a closing-auction (F&O) stock?")
     ap.add_argument("--now", help="pretend it is this IST time, e.g. \"2026-10-19 09:50\"")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in IST)")
@@ -1208,9 +1250,11 @@ def main(argv=None):
         fo = load_fo_list(a.fo_list)[0]
         state = read_json(a.state, "broker state", required=False)
         sec = load_sec_list(a.sec_list) if a.sec_list and os.path.exists(a.sec_list) else None
+        sector = load_sector_map(a.sector_map) if a.sector_map and os.path.exists(a.sector_map) else None
         hol = load_holidays(read_json(a.holidays, "holidays", required=False))
         res = check(orders, cfg, portfolio, prices, state, a.today, now, times, sec, prev, hol,
-                    broker_ltp=broker, broker_inst=binst, broker_day=bday, fo=fo, cas_flag=a.cas, price_sources=srcs)
+                    broker_ltp=broker, broker_inst=binst, broker_day=bday, fo=fo, cas_flag=a.cas, price_sources=srcs,
+                    sector_map=sector)
         if pdoc.get("as_of"):
             res["prices_as_of"] = pdoc["as_of"]
         if not a.no_write:

@@ -101,6 +101,11 @@ def cmd_record(args):
         raise SystemExit(f"--qty must be positive, got {args.qty}")
     if args.entry <= 0 or args.exit <= 0:
         raise SystemExit(f"--entry and --exit must be positive prices, got {args.entry}, {args.exit}")
+    # Every plan-<SYMBOL>.json / orders-<SYMBOL>.json india-exit and india-budget write is
+    # named from their own already-uppercased symbol (NSE convention, used throughout this
+    # pack); normalize here too so a lowercase --symbol still finds them instead of silently
+    # falling back to gross-only.
+    args.symbol = args.symbol.upper()
 
     rows = load(args.log)
     for r in rows:

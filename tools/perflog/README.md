@@ -16,9 +16,17 @@ python3 tools/perflog/perf_log.py summary
 python3 tools/perflog/perf_log.py chart     # trader-in/equity-curve.html
 ```
 
-`record` looks up the trade's setup (e.g. `orb`, `level`) from
-`trader-in/plan-<SYMBOL>.json`'s own `setup` field unless `--setup`
-overrides it, so results can be broken down by setup, not just totalled.
+`record` looks up the trade's setup (e.g. `orb`, `level`) and its risk per
+share from `trader-in/plan-<SYMBOL>.json`'s own `setup` field unless
+`--setup` overrides it, and the round-trip charges india-budget estimated
+from `trader-in/orders-<SYMBOL>.json`, so results can be broken down by
+setup and reported net of charges, not just totalled gross. Both files are
+written automatically alongside the pack's own default
+`trader-in/plan.json` / `trader-in/orders.json` by `india-exit/exit.py
+plan --write` and `india-budget/size.py --write` (added 2026-12-19, so a
+single `plan.json` isn't overwritten the moment you size a second symbol).
+`--symbol` is matched case-insensitively against them (normalized to
+uppercase, NSE convention).
 
 `summary` prints, beyond the day-by-day running total: win rate, average
 P&L, average R multiple (gross price move, and net of charges when known),
