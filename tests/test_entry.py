@@ -165,6 +165,27 @@ class Rules(unittest.TestCase):
         self.assertEqual(r["status"], "waiting")
         self.assertIn("1.52x the range's volume, under your 2.00x", r["reason"])
 
+    def test_buffer_pct_widens_the_trigger_level_only(self):
+        # A small buffer still clears on the real 9:45 bar, just at a higher level and a smaller pct_over.
+        r = at("2026-10-19 09:50", buffer_pct=10)
+        self.assertEqual(r["status"], "triggered")
+        self.assertEqual(r["level"], 1225.01)                 # 1223.40 range high + 10% of the 16.10 range width
+        self.assertEqual(r["opening_range"]["high"], 1223.4)  # the range itself is never widened, only the trigger
+        self.assertEqual((r["trigger"]["bar_index"], r["trigger"]["pct_over"]), (6, 0.23))
+        # A big enough buffer means the same real day's high (1227.80) never clears it: no trigger at all.
+        r = at("2026-10-19 09:50", buffer_pct=40)
+        self.assertEqual(r["level"], 1229.84)
+        self.assertEqual(r["status"], "waiting")
+        r = at("2026-10-19 14:45", buffer_pct=40)
+        self.assertEqual(r["status"], "expired")
+        self.assertIn("₹1,229.84", r["reason"])
+        with self.assertRaises(entry.EntryError):
+            at("2026-10-19 09:50", buffer_pct=-1)
+        code, _, err = run(["check", "RELIANCE", "--setup", "level", "--level", "1200", "--buffer-pct", "10",
+                            "--offline", REL, "--now", "2026-10-19 09:50"])
+        self.assertEqual(code, 1)
+        self.assertIn("--buffer-pct is for --setup orb", err)
+
     def test_level_setup(self):
         r = at("2026-10-19 10:30", setup="level", level=1225)
         self.assertEqual((r["trigger"]["time"], r["trigger"]["bar_index"]), ("9:50 AM", 6))

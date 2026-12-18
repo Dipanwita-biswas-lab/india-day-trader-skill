@@ -26,6 +26,11 @@ Setups (longs only):
          volume of the opening-range bars. Yahoo books no volume on the 09:15
          bar of most NSE stocks, so bars with zero volume are left out of that
          average.
+  --buffer-pct X  (--setup orb only) the close must clear the range high by X%
+         of the range's own width, not just touch it: a 10-point-wide range
+         with --buffer-pct 40 needs a close 4 points above the high. Default 0
+         (the plain range high). Widens the trigger only; the stop
+         (india-exit --stop or-low) still sits at the plain range low.
 
 A trigger's time is the trigger bar's CLOSE time (the 09:45 bar closes at
 9:50 AM) and its price is that close, to the paisa. Only bars on the interval
@@ -793,7 +798,7 @@ def prev_session_close(chart, day):
 
 
 def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=None,
-             min_volume_x=None, cfg=None, cas=None):
+             min_volume_x=None, cfg=None, cas=None, buffer_pct=0):
     """Pure function: the setup's status at now_utc from one session's bars."""
     cfg = cfg or dict(DEFAULTS)
     if interval not in INTERVALS:
@@ -805,6 +810,8 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
         raise EntryError("--setup is orb or level")
     if setup == "level" and level is None:
         raise EntryError("--setup level needs --level PRICE (for example a 20-day high)")
+    if buffer_pct and buffer_pct < 0:
+        raise EntryError("--buffer-pct must be 0 or above")
     n_or = or_minutes * 60 // step
     local = to_ist(now_utc)
     day = local.date()
@@ -818,7 +825,7 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
            "date": day.isoformat(), "interval": interval, "or_minutes": or_minutes,
            "now": local.strftime("%Y-%m-%d %H:%M:%S"), "status": "waiting",
            "phase": "", "reason": "", "opening_range": None, "level": None, "trigger": None,
-           "last": None, "forming": None, "min_volume_x": min_volume_x,
+           "last": None, "forming": None, "min_volume_x": min_volume_x, "buffer_pct": buffer_pct or None,
            "prev_close": pc, "prev_close_source": pc_src, "calendar_known": day.year in CALENDAR_YEARS, "_bars": []}
     dt = chart.get("data_time")
     res["data_time"] = to_ist(utc_of(dt)).strftime("%Y-%m-%d %H:%M:%S") if dt else None
@@ -896,7 +903,11 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
             res.update(status="no-data", phase="open", reason="%s sent no bars for the opening range" % (
                 "the broker file has" if src == "broker" else "Yahoo"))
             return res
-        lvl = max(b["h"] for b in or_bars)
+        rhigh = max(b["h"] for b in or_bars)
+        if buffer_pct:
+            rlow = min(b["l"] for b in or_bars)
+            rhigh += (rhigh - rlow) * (buffer_pct / 100.0)
+        lvl = rhigh
     else:
         lvl = float(level)
     res["level"] = r2(lvl)
@@ -973,7 +984,7 @@ def entry_doc(res, now_utc):
             "setup": res["setup"], "side": "buy",
             "date": res["date"], "status": res["status"], "time": t.get("time"), "bar_start": t.get("bar_start"),
             "bar_index": t.get("bar_index"), "price": t.get("price"), "level": res.get("level"),
-            "interval": res["interval"],
+            "buffer_pct": res.get("buffer_pct"), "interval": res["interval"],
             "opening_range": {"high": orr["high"], "low": orr["low"], "minutes": orr["minutes"]} if orr else None,
             "prev_close": res.get("prev_close"), "cas": res.get("cas"), "session_close": res.get("session_close"),
             "square_off": res.get("square_off"),
@@ -998,7 +1009,9 @@ SHORT = {"pre-open": "not open", "forming": "forming", "closed": "closed"}
 
 def setup_name(res):
     if res["setup"] == "orb":
-        return "opening-range breakout (%d-minute range)" % res["or_minutes"]
+        buf = res.get("buffer_pct")
+        return "opening-range breakout (%d-minute range%s)" % (
+            res["or_minutes"], ", %g%% buffer" % buf if buf else "")
     return "close above %s" % inr(res["level"]) if res["level"] is not None else "close above a level"
 
 
@@ -1026,7 +1039,8 @@ def describe(res):
     if t:
         out.append("TRIGGERED %s at %s: the %s bar (bar %d) closed above %s %s (%+.2f%%%s%s)." % (
             t["time"], inr(t["price"]), short(datetime.datetime.strptime(t["bar_start"], "%H:%M")), t["bar_index"],
-            "the range high" if res["setup"] == "orb" else "the level", inr(res["level"]), t["pct_over"],
+            "the range high plus buffer" if res["setup"] == "orb" and res.get("buffer_pct")
+            else "the range high" if res["setup"] == "orb" else "the level", inr(res["level"]), t["pct_over"],
             (", %.2fx the range's volume" % t["volume_x"]) if res.get("min_volume_x") and t.get("volume_x") else "",
             tag))
         step = INTERVALS[res["interval"]] // 60
@@ -1211,8 +1225,12 @@ def _opts(a, cfg):
         raise EntryError("--min-volume-x must be above 0")
     if a.level is not None and a.level <= 0:
         raise EntryError("--level must be a price above 0")
+    if a.buffer_pct is not None and a.buffer_pct < 0:
+        raise EntryError("--buffer-pct must be 0 or above")
+    if a.buffer_pct and a.setup != "orb":
+        raise EntryError("--buffer-pct is for --setup orb (a level trigger has no range to buffer)")
     return {"setup": a.setup, "or_minutes": a.or_minutes, "interval": a.interval, "level": a.level,
-            "min_volume_x": a.min_volume_x, "cfg": cfg}
+            "min_volume_x": a.min_volume_x, "cfg": cfg, "buffer_pct": a.buffer_pct or 0}
 
 
 def _cas(a, sym):
@@ -1391,6 +1409,9 @@ def main(argv=None):
         p.add_argument("--interval", choices=["5m", "1m"], default="5m")
         p.add_argument("--level", type=float, help="the price to close above (--setup level)")
         p.add_argument("--min-volume-x", type=float, help="trigger bar volume vs the range bars' average")
+        p.add_argument("--buffer-pct", type=float, default=0.0,
+                       help="(--setup orb only) require the close to clear the range high by this %% of "
+                            "the range's own width, not just touch it. Default 0 (the plain range high).")
         p.add_argument("--side", default="buy", choices=["buy", "long", "sell", "short"], help="buy only")
         p.add_argument("--now", help='pretend it is this India time, e.g. "2026-10-19 09:50"')
         p.add_argument("--offline", metavar="PATH", help="saved Yahoo chart JSON (.json/.json.gz) or a folder")

@@ -4,7 +4,7 @@ A sector-concentration check: builds a map from each NIFTY 500 symbol to its
 NSE-assigned macro sector, then lets `india-risk` block a 3rd same-sector
 position before it happens, not after.
 
-Not one of the pack's 12 official skills - like `tools/perflog` and
+Not one of the pack's 11 official skills - like `tools/perflog` and
 `tools/regime`, it carries no `SKILL.md` and isn't part of the plugin
 manifest, so it stays out of the `test_repo.py` identity checks. A plain
 internal tool, called by path the same way the scheduled tasks call

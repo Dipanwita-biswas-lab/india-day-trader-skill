@@ -4,7 +4,7 @@ A market-regime filter: NIFTY 50's own trend and India VIX's own level, read
 once before you scan rather than left for each individual stock's chart to
 answer on its own.
 
-Not one of the pack's 12 official skills - like `tools/perflog`, it carries
+Not one of the pack's 11 official skills - like `tools/perflog`, it carries
 no `SKILL.md` and isn't part of the plugin manifest, so it stays out of the
 `test_repo.py` identity checks. A plain internal tool, called by path the
 same way the scheduled tasks call `india-budget/size.py`.

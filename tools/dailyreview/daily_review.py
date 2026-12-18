@@ -8,7 +8,7 @@ own slice of all four side by side, so a 1-hour-a-day trader has to run four
 separate commands to answer "how did today actually go". This tool reads what
 those already wrote (no network, no new state of its own) and says it in one place.
 
-Not one of the pack's 12 official skills: added 2026-12-19, lives in tracked code
+Not one of the pack's 11 official skills: added 2026-12-19, lives in tracked code
 (this folder), like tools/perflog, tools/regime and tools/sector. No SKILL.md, not
 in the plugin manifest, out of tests/test_repo.py's identity checks.
 

@@ -7,13 +7,13 @@ from _load import ROOT
 
 SKILLS = ["india-scanner", "india-news", "india-entry", "india-exit", "india-timemachine",
           "india-risk", "india-budget", "india-broker", "india-alerts", "india-analyst",
-          "india-insiders", "india-orb"]
-ABOUT = ("12 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, "
-         "track corporate announcements, time every entry and exit, run your own opening-range-breakout "
-         "algo with a dashboard, and replay every outcome before you risk a rupee.")
+          "india-insiders"]
+ABOUT = ("11 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, "
+         "track corporate announcements, time every entry and exit, and replay every outcome before "
+         "you risk a rupee.")
 # skills on the way to an order carry the safety block
 ORDER_PATH = ["india-scanner", "india-entry", "india-exit", "india-timemachine", "india-budget",
-              "india-insiders", "india-risk", "india-broker", "india-alerts", "india-orb"]
+              "india-insiders", "india-risk", "india-broker", "india-alerts"]
 US_ONLY = ["trader/plan.json", "trader/orders.json", "place_stock_order", "New York time"]
 
 

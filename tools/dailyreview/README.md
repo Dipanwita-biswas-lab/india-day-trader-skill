@@ -2,7 +2,7 @@
 
 One command that answers "how did today actually go", instead of four.
 
-Not one of the pack's 12 official skills - like `tools/perflog`, `tools/regime`
+Not one of the pack's 11 official skills - like `tools/perflog`, `tools/regime`
 and `tools/sector`, it carries no `SKILL.md` and isn't part of the plugin
 manifest, so it stays out of the `test_repo.py` identity checks. A plain
 internal tool, called by path the same way the scheduled tasks call

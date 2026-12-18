@@ -16,7 +16,7 @@ same-sector position count at or over "max_positions_per_sector" in
 config.json (default 2 - so a 3rd position in one sector is blocked, the
 1st and 2nd are not).
 
-Not one of the pack's 12 official skills: added 2026-12-19, lives in
+Not one of the pack's 11 official skills: added 2026-12-19, lives in
 tracked code (this folder), like tools/perflog and tools/regime. No
 SKILL.md, not in the plugin manifest, out of tests/test_repo.py's identity
 checks.

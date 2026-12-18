@@ -139,6 +139,12 @@ through the conversation.
   bar's volume at 1.5 times the range bars' average. Yahoo books no volume on
   the 09:15 bar of most NSE stocks (the pre-open auction), so zero-volume bars
   are left out of that average.
+- **Buffer, if you want it.** `--buffer-pct 40` (orb only) raises the level
+  the close must clear to the range high plus 40% of the range's own width,
+  so a marginal breakout (a close a tick or two over the high) does not
+  trigger: it waits for a real move past it. The range itself (and the
+  `or-low` stop `/india-exit` can use) is never widened, only this trigger.
+  Default 0: the plain range high, same as before this flag existed.
 - **Time limits.** No entries before 09:30 or after 14:45 (config). That
   leaves time to get out before the flat-by (15:00 for a CAS stock, 15:10
   otherwise) and Zerodha's MIS auto square-off (15:12 or 15:25).

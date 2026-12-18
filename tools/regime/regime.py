@@ -10,7 +10,7 @@ India VIX's (^INDIAVIX) own free Yahoo charts and says, in plain terms, which
 kind of day it is, so that is a question you ask once before scanning, not
 something india-scanner or india-entry answer for you.
 
-Not one of the pack's 12 official skills: added 2026-12-19, lives in tracked
+Not one of the pack's 11 official skills: added 2026-12-19, lives in tracked
 code (this folder), like tools/perflog. No SKILL.md, not in the plugin
 manifest, out of tests/test_repo.py's identity checks.
 

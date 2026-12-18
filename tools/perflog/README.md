@@ -3,7 +3,7 @@
 A running performance log for the paper-trading automation this fork added
 on top of the pack (the 9:50 AM / hourly / 3:20 PM scheduled tasks).
 
-Not one of the pack's 12 official skills (`india-orb` included) - it carries
+Not one of the pack's 11 official skills - it carries
 no `SKILL.md` and isn't part of the plugin manifest, so it stays out of the
 `test_repo.py` identity checks. It's a plain internal tool the scheduled
 tasks call by path, the same way they call `india-budget/size.py` or

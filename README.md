@@ -1,6 +1,6 @@
 # The Day Trader skill, India edition
 
-12 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, track corporate announcements, time every entry and exit, run your own opening-range-breakout algo with a dashboard, and replay every outcome before you risk a rupee.
+11 Claude skills for day trading Indian stocks on NSE and BSE: scan thousands of charts, track corporate announcements, time every entry and exit, and replay every outcome before you risk a rupee.
 
 A port of [Jake Schincariol's day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill)
 (MIT) to the Indian market: IST and NSE holidays, NSE tick sizes and circuit
@@ -11,9 +11,7 @@ Congress tracker.
 Free, MIT, no API key for the data. The tools are plain Python that read free
 public data: Yahoo Finance charts (`.NS` / `.BO`), NSE's archive files, NSE's
 corporate filings and Google News. Nothing in this pack places an order on its
-own: `/india-broker` sends Zerodha orders and `/india-orb` sends Dhan orders,
-both only through Claude's own connector approval, and only after your yes.
-Paper trading is the default.
+own. Paper trading is the default.
 
 ## Install
 
@@ -69,13 +67,13 @@ Set every Kite order tool (`place_order`, `modify_order`,
 `cancel_order`, `place_gtt_order`...) to "Needs approval", never "Always
 allow".
 
-## The twelve
+## The eleven
 
 | command | job | what it does |
 | --- | --- | --- |
 | `/india-scanner` | Chart Scanner | Scans every NSE EQ stock (or NIFTY 50 / 500) for setups: opening-range breakouts, flags, oversold bounces, with circuit bands. |
 | `/india-news` | News Monitor | NSE corporate announcements (results, board meetings, ratings, deals, SEBI orders) and Indian headlines for every stock you watch. |
-| `/india-entry` | Entry Timer | Watches a setup bar by bar and tells you the moment to get in. |
+| `/india-entry` | Entry Timer | Watches a setup bar by bar and tells you the moment to get in. `--buffer-pct` optionally requires the close to clear the range high by a % of the range's own width, not just touch it. |
 | `/india-exit` | Exit Planner | Sets your stop and target before you enter, on NSE's tick sizes, inside the circuit limits. |
 | `/india-timemachine` | Time Machine | Replays the rest of the session 10,000 times plus every past time the setup fired, gross and net of charges. |
 | `/india-risk` | Risk Manager | Checks every order against your limits, circuits, trade-to-trade stocks, NSE hours and Zerodha's square-off (15:12 for closing-auction stocks, 15:25 for the rest). |
@@ -84,7 +82,6 @@ allow".
 | `/india-alerts` | Price Alerts | Rings on the stop, the target, flat-by, the 09:15 bell and circuit levels. |
 | `/india-analyst` | Results Analyst | Reads quarterly results straight from the XBRL files filed with NSE and sums up what changed. |
 | `/india-insiders` | Insider Tracker | SEBI PIT trades by promoters and directors, and NSE bulk and block deals by big investors (Kacholia, Kedia, funds). |
-| `/india-orb` | ORB Algo + Dashboard | Runs your own Opening Range Breakout rules on the NIFTY 50 index through a connected Dhan MCP: ATM weekly options, one trade a day, a fixed stop, a settings panel and a paper/live switch that asks you to confirm. |
 
 ## How to use it
 
@@ -137,6 +134,7 @@ python3 india-scanner/scan.py universe --index nifty50               # or nifty5
 python3 india-scanner/scan.py orb --at 10:15                         # opening-range breakouts so far
 python3 india-news/news.py --symbols RELIANCE HDFCBANK --hours 12    # announcements + headlines
 python3 india-entry/entry.py check RELIANCE                          # waiting / triggered / expired
+python3 india-entry/entry.py check RELIANCE --buffer-pct 40          # skip marginal breakouts
 python3 india-exit/exit.py plan --stop or-mid --target 1R --write    # -> trader-in/plan.json
 python3 india-timemachine/timemachine.py run --write                 # 10,000 replays + the history
 python3 india-budget/size.py --write                                 # -> trader-in/orders.json
@@ -146,8 +144,6 @@ python3 india-alerts/alerts.py add --from-plan                       # stop, tar
 python3 india-alerts/alerts.py check --price RELIANCE=1227.8         # a Kite get_ltp price, or Yahoo
 python3 india-analyst/results.py RELIANCE                            # quarters, growth, EPS
 python3 india-insiders/insiders.py deals --investor kacholia         # bulk and block deals
-python3 india-orb/orb.py check --write                               # advance today's ORB algo one step
-python3 india-orb/orb.py serve --port 8787                           # the ORB dashboard: settings + paper/live switch
 ```
 
 ```bash
@@ -232,7 +228,6 @@ india-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
 india-alerts/      SKILL.md, alerts.py, alerts.example.json
 india-analyst/     SKILL.md, results.py, metrics.example.json
 india-insiders/    SKILL.md, insiders.py
-india-orb/         SKILL.md, orb.py, config.example.json
 tests/             unittest suite + offline fixtures
 ```
 
