@@ -92,7 +92,7 @@ KITE_INST = os.path.join(SHARED, "kite-instruments-RELIANCE-2026-10-23.json")
 
 class TheExample(unittest.TestCase):
     def test_the_reliance_order_passes_every_check(self):
-        res = check.check([rel()], cfg(), now=at(NOW), sec_list=SEC, fo=FO, sector_map={})
+        res = check.check([rel()], cfg(), now=at(NOW), sec_list=SEC, fo=FO, sector_map={}, trade_log=[])
         r = res["results"][0]
         self.assertEqual(r["verdict"], "PASS", r["reasons"])
         self.assertEqual((r["cas"], r["square_off"], r["session_close"], r["price_source"]),
@@ -482,6 +482,95 @@ class SectorConcentration(unittest.TestCase):
                                    "--holidays", HOL_PATH, "--sector-map", sm, "--now", NOW, "--out", out])
             self.assertEqual(code, 0)
             self.assertIn("already holding 1 of your 2-per-sector cap (ONGC)", buf.getvalue())
+
+
+def trade(sym, pnl_net, day=TODAY, pnl_gross=None):
+    return {"date": day, "symbol": sym, "pnl_net_inr": pnl_net,
+            "pnl_gross_inr": pnl_gross if pnl_gross is not None else pnl_net}
+
+
+class ConsecutiveLossBreaker(unittest.TestCase):
+    def test_two_losses_in_a_row_today_blocks_a_new_entry(self):
+        log = [trade("RELIANCE", -200.0), trade("TCS", -150.0)]
+        res = check.check([rel()], cfg(), now=at(NOW), trade_log=log)
+        r = res["results"][0]
+        self.assertEqual(r["verdict"], "BLOCK")
+        self.assertIn("losing streak: 2 loss(es) in a row today (trader-in/performance.json), at or over "
+                      "your 2-loss circuit breaker - no new entries until a win or the next day", r["reasons"])
+
+    def test_one_loss_is_only_a_warning_not_a_block(self):
+        log = [trade("RELIANCE", -200.0)]
+        res = check.check([rel()], cfg(), now=at(NOW), sec_list=SEC, trade_log=log)
+        r = res["results"][0]
+        self.assertEqual(r["verdict"], "PASS", r["reasons"])
+
+    def test_a_win_breaks_the_streak(self):
+        log = [trade("RELIANCE", -200.0), trade("TCS", -150.0), trade("INFY", 300.0)]
+        res = check.check([rel()], cfg(), now=at(NOW), sec_list=SEC, trade_log=log)
+        self.assertEqual(verdicts(res), ["PASS"])
+
+    def test_a_flat_trade_breaks_the_streak(self):
+        log = [trade("RELIANCE", -200.0), trade("TCS", -150.0), trade("INFY", 0.0)]
+        res = check.check([rel()], cfg(), now=at(NOW), sec_list=SEC, trade_log=log)
+        self.assertEqual(verdicts(res), ["PASS"])
+
+    def test_yesterdays_losses_do_not_carry_into_today(self):
+        log = [trade("RELIANCE", -200.0, day="2026-10-18"), trade("TCS", -150.0, day="2026-10-18")]
+        res = check.check([rel()], cfg(), now=at(NOW), sec_list=SEC, trade_log=log)
+        self.assertEqual(verdicts(res), ["PASS"])
+
+    def test_gross_pnl_is_used_when_net_is_unknown(self):
+        log = [{"date": TODAY, "symbol": "RELIANCE", "pnl_net_inr": None, "pnl_gross_inr": -50.0},
+               {"date": TODAY, "symbol": "TCS", "pnl_net_inr": None, "pnl_gross_inr": -75.0}]
+        res = check.check([rel()], cfg(), now=at(NOW), trade_log=log)
+        self.assertEqual(verdicts(res), ["BLOCK"])
+
+    def test_exits_are_never_blocked_by_the_streak(self):
+        pf = {"cash": 13166.0, "positions": [{"ticker": "RELIANCE", "shares": 30,
+                                               "lots": [{"date": TODAY, "shares": 30, "cost": 36834.0}]}]}
+        log = [trade("TCS", -200.0), trade("INFY", -150.0)]
+        res = check.check([sell()], cfg(), portfolio=pf, now=at(NOW), trade_log=log)
+        self.assertEqual(verdicts(res), ["PASS"])
+
+    def test_a_cap_of_zero_turns_the_breaker_off(self):
+        log = [trade("RELIANCE", -200.0), trade("TCS", -150.0)]
+        res = check.check([rel()], cfg(max_consecutive_losses=0), now=at(NOW), sec_list=SEC, trade_log=log)
+        self.assertEqual(verdicts(res), ["PASS"])
+
+    def test_no_performance_log_at_all_is_a_top_level_warning_only(self):
+        res = check.check([rel()], cfg(), now=at(NOW), sec_list=SEC)
+        self.assertEqual(verdicts(res), ["PASS"])
+        self.assertIn("no performance log (trader-in/performance.json, tools/perflog/perf_log.py record): "
+                      "the consecutive-loss circuit breaker was not checked", res["warnings"])
+
+    def test_consecutive_losses_today_pure_function(self):
+        log = [trade("A", -1, day="2026-10-18"), trade("B", -1), trade("C", 1), trade("D", -1), trade("E", -1)]
+        self.assertEqual(check.consecutive_losses_today(log, TODAY), 2)
+        self.assertEqual(check.consecutive_losses_today(log, "2026-10-18"), 0)
+        self.assertEqual(check.consecutive_losses_today([], TODAY), 0)
+
+    def test_load_trade_log_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "performance.json")
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump([trade("RELIANCE", -1.0)], fh)
+            self.assertEqual(check.load_trade_log(p), [trade("RELIANCE", -1.0)])
+            self.assertEqual(check.load_trade_log(os.path.join(d, "missing.json")), [])
+
+    def test_cli_performance_log_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            pl = os.path.join(d, "performance.json")
+            with open(pl, "w", encoding="utf-8") as fh:
+                json.dump([trade("TCS", -50.0), trade("INFY", -75.0)], fh)
+            none = os.path.join(d, "none")
+            out = os.path.join(d, "risk.json")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = check.main(["--orders", ORDERS_PATH, "--config", CFG_PATH, "--portfolio", none,
+                                   "--prices", none, "--state", none, "--sec-list", SEC_PATH,
+                                   "--holidays", HOL_PATH, "--performance-log", pl, "--now", NOW, "--out", out])
+            self.assertEqual(code, 1)
+            self.assertIn("losing streak: 2 loss(es) in a row today", buf.getvalue())
 
 
 class Cli(unittest.TestCase):

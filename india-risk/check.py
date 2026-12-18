@@ -62,6 +62,10 @@ What blocks an entry (on top):
   daily loss    the max losses at the stops of today's entries plus this one over
                 max_daily_loss_inr (win or lose, each counts in full)
   trades        max_trades_per_day entries already placed today
+  losing streak max_consecutive_losses closing trades in a row today, net of charges
+                (trader-in/performance.json, tools/perflog/perf_log.py record): no new
+                entries until a win breaks the streak or the next day. Unknown without
+                a performance log (a warning, never a silent skip)
   window        before no_entries_before or after no_entries_after (IST), or the market
                 is closed (weekend, NSE holiday, outside 09:15 to 15:30)
 
@@ -84,6 +88,7 @@ DEFAULTS = {
     "budget": None, "cash_buffer_pct": 10, "max_position_pct": 75, "max_order_inr": 40000,
     "min_order_inr": 100, "max_loss_per_trade_inr": 500, "max_daily_loss_inr": 1500, "max_trades_per_day": 3,
     "max_orders_per_day": 10, "min_reward_risk": 1.0, "require_stop": True, "max_positions_per_sector": 2,
+    "max_consecutive_losses": 2,
     "no_entries_before": "09:30", "no_entries_after": "14:45", "flat_by": "auto",
     "product": "MIS", "exchange": "NSE", "broker": "zerodha",
     "paper": True, "blocked": [], "allow_options": False, "allow_margin": False, "allow_short": False,
@@ -559,6 +564,37 @@ def load_sector_map(path):
         return {}
 
 
+def load_trade_log(path):
+    """trader-in/performance.json (tools/perflog/perf_log.py record) -> its list of closed-trade
+    rows (oldest first, as recorded), or [] if the file is missing or unreadable."""
+    if not path or not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            rows = json.load(fh)
+        return rows if isinstance(rows, list) else []
+    except (json.JSONDecodeError, OSError):
+        return []
+
+
+def consecutive_losses_today(rows, today):
+    """Pure function. rows: trader-in/performance.json's list (oldest first). today: YYYY-MM-DD.
+    How many of today's closed trades in a row, counting back from the most recent, were losses
+    (net P&L if known on that row, else gross) - resets at the first win or flat trade, or at the
+    start of today's trades. A trade from an earlier day ends the count without being a loss."""
+    streak = 0
+    for r in reversed(rows):
+        if r.get("date") != today:
+            break
+        pnl = r.get("pnl_net_inr")
+        if pnl is None:
+            pnl = r.get("pnl_gross_inr")
+        if pnl is None or pnl >= 0:
+            break
+        streak += 1
+    return streak
+
+
 def exit_core(order):
     """The parts of the exit plan that reach Kite (last_price is filled in at placement, so it is left out)."""
     ep = order.get("exit_plan") if isinstance(order.get("exit_plan"), dict) else None
@@ -643,7 +679,7 @@ def kind_guess(order, acct, sym, q):
 
 def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None,
           sec_list=None, prev_close=None, holidays=None, broker_ltp=None, broker_inst=None, broker_day=None,
-          fo=None, cas_flag=None, price_sources=None, sector_map=None):
+          fo=None, cas_flag=None, price_sources=None, sector_map=None, trade_log=None):
     """Pure function. Returns {"results": [...], "pass": n, "block": n, "warnings": [...]}.
 
     now          naive UTC (default: the real clock); its IST date is "today"
@@ -659,7 +695,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     sector_map   {SYM: sector} from tools/sector/sector.py's build (trader-in/sector_map.json);
                  None = not checked (a warning). A symbol missing from a map that IS given is simply
                  outside the NIFTY 500: unchecked for that one symbol, no warning (too common to say
-                 every time)."""
+                 every time).
+    trade_log    closed-trade rows from tools/perflog/perf_log.py's trader-in/performance.json;
+                 None = not checked (a warning). [] (the file exists, nothing logged yet, or a day
+                 with no losing streak) never blocks."""
     c = dict(DEFAULTS)
     c.update(cfg or {})
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
@@ -681,6 +720,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
         else:
             loss_today += ml
     placed_keys = {(str(r.get("symbol", "")).upper(), str(r.get("side", "")).lower()) for r in done_today}
+    streak_today = consecutive_losses_today(trade_log, today) if trade_log is not None else None
     win_reasons, win_warns = window_check(now_ist, c, holidays)
     open_day = trading_day(now_ist.date(), dict(NSE_HOLIDAYS, **(holidays or {})))[0]
     hm_now = now_ist.strftime("%H:%M")
@@ -701,6 +741,9 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
     if sector_map is None:
         top_warn.append("no sector map (trader-in/sector_map.json, tools/sector/sector.py build): "
                         "sector concentration was not checked")
+    if trade_log is None:
+        top_warn.append("no performance log (trader-in/performance.json, tools/perflog/perf_log.py "
+                        "record): the consecutive-loss circuit breaker was not checked")
     top_warn.extend(win_warns)
 
     def fresh(sym, exch="NSE"):
@@ -1053,6 +1096,11 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
             if cap_t and len(entries_today) + batch_entries >= cap_t:
                 later.append("trades: %d entries placed today plus %d passed earlier in this batch, your limit "
                              "is %d a day" % (len(entries_today), batch_entries, cap_t))
+            cap_streak = int(c.get("max_consecutive_losses") or 0)
+            if cap_streak and streak_today is not None and streak_today >= cap_streak:
+                later.append("losing streak: %d loss(es) in a row today (trader-in/performance.json), at or "
+                             "over your %d-loss circuit breaker - no new entries until a win or the next day"
+                             % (streak_today, cap_streak))
             later.extend(win_reasons)
             if stop and ref and risk_ps:
                 info.append("entry %s (%s), stop %s, target %s: risk %s a share"
@@ -1212,6 +1260,9 @@ def main(argv=None):
                     help="NSE F&O symbols (CAS stocks): trader-in/fo_list.txt or fo_mktlots.csv")
     ap.add_argument("--sector-map", default="trader-in/sector_map.json",
                     help="NSE NIFTY 500 sector per symbol, from tools/sector/sector.py build")
+    ap.add_argument("--performance-log", default="trader-in/performance.json",
+                    help="closed trades, for the consecutive-loss circuit breaker, from "
+                         "tools/perflog/perf_log.py record")
     ap.add_argument("--cas", choices=["yes", "no"], help="override: is this a closing-auction (F&O) stock?")
     ap.add_argument("--now", help="pretend it is this IST time, e.g. \"2026-10-19 09:50\"")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in IST)")
@@ -1251,10 +1302,11 @@ def main(argv=None):
         state = read_json(a.state, "broker state", required=False)
         sec = load_sec_list(a.sec_list) if a.sec_list and os.path.exists(a.sec_list) else None
         sector = load_sector_map(a.sector_map) if a.sector_map and os.path.exists(a.sector_map) else None
+        trades = load_trade_log(a.performance_log) if a.performance_log and os.path.exists(a.performance_log) else None
         hol = load_holidays(read_json(a.holidays, "holidays", required=False))
         res = check(orders, cfg, portfolio, prices, state, a.today, now, times, sec, prev, hol,
                     broker_ltp=broker, broker_inst=binst, broker_day=bday, fo=fo, cas_flag=a.cas, price_sources=srcs,
-                    sector_map=sector)
+                    sector_map=sector, trade_log=trades)
         if pdoc.get("as_of"):
             res["prices_as_of"] = pdoc["as_of"]
         if not a.no_write:

@@ -38,5 +38,13 @@ instead of a single running total.
 as a standalone, self-contained HTML file: inline SVG, no external
 libraries or network calls, light/dark via `prefers-color-scheme`.
 
+**`record`'s own log is also read by `india-risk`.** Every row it appends to
+`trader-in/performance.json` is what `india-risk/check.py --performance-log`
+(default that same file) counts a day's consecutive losses from: after
+`max_consecutive_losses` closing trades in a row today (default 2, net of
+charges where known), no new entries pass until a win breaks the streak or
+the next day. So the circuit breaker is only as current as your last
+`record` call - log the trade before you plan the next one.
+
 See the module docstring in `perf_log.py` for what it reads/writes and how
 net P&L is estimated. Tests: `tests/test_perflog.py`.
