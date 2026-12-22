@@ -139,6 +139,21 @@ class RunOffline(unittest.TestCase):
         # the default EV floor (0) is not cleared by this real setup, so it must say MARGINAL, not READY
         self.assertEqual(doc["status"], "marginal")
 
+    def test_atr_stops_are_in_the_default_search_and_price_differently_from_or_low_mid(self):
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out):
+            ap.main(["run", "RELIANCE", "--buffer-pct", "10", "--offline", RELIANCE, "--now", NOW,
+                    "--config", os.path.join("india-budget", "config.example.json"), "--json"])
+        doc = json.loads(out.getvalue())
+        stops = {c["stop"]: c["stop_price"] for c in doc["candidates"]}
+        self.assertEqual(set(stops), {"or-low", "or-mid", "atr:1.5", "atr:2.0"})
+        # a tighter ATR multiple sits closer to the entry than a wider one, and neither
+        # matches the opening-range-based stops it is meant to compete against
+        self.assertGreater(stops["atr:1.5"], stops["atr:2.0"])
+        self.assertNotIn(stops["atr:1.5"], (stops["or-low"], stops["or-mid"]))
+
     def test_a_setup_that_never_triggers_is_reported_without_running_the_rest_of_the_chain(self):
         import io
         from contextlib import redirect_stdout

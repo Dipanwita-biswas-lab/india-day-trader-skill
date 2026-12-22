@@ -236,5 +236,43 @@ class LoadRatesWiring(unittest.TestCase):
             self.assertEqual(ch["sebi"], round(0.000001 * 36834.0, 2))
 
 
+class Slippage(unittest.TestCase):
+    """Slippage is not a Zerodha rate (never comes from charges.json): it is an estimate the
+    user supplies themselves, off (0) unless they ask for it. Same duplicated charges() in
+    india-budget/size.py and india-timemachine/timemachine.py as above."""
+
+    def setUp(self):
+        self.size = load("india-budget", "size")
+        self.tm = load("india-timemachine", "timemachine")
+
+    def test_default_is_zero_slippage(self):
+        for mod in (self.size, self.tm):
+            ch = mod.charges(36834.0, 36000.0, "MIS", "NSE")
+            self.assertEqual(ch["slippage"], 0.0)
+            self.assertEqual(mod.SLIPPAGE_PCT_DEFAULT, 0.0)
+
+    def test_slippage_pct_adds_a_cost_on_both_sides(self):
+        for mod in (self.size, self.tm):
+            ch = mod.charges(10000.0, 10000.0, "MIS", "NSE", None, 0.05)
+            # 0.05% of (10000 + 10000) = 10
+            self.assertEqual(ch["slippage"], 10.0)
+            without = mod.charges(10000.0, 10000.0, "MIS", "NSE", None, 0.0)
+            self.assertAlmostEqual(ch["total"] - without["total"], 10.0)
+
+    def test_slippage_pct_is_independent_of_rates(self):
+        """Slippage is yours, not Zerodha's: it still applies on top of an overridden rates dict."""
+        for mod in (self.size, self.tm):
+            rates = mod.CHARGES_DEFAULTS
+            ch = mod.charges(10000.0, 10000.0, "MIS", "NSE", rates, 0.1)
+            self.assertEqual(ch["slippage"], 20.0)
+
+    def test_higher_slippage_pct_never_lowers_the_cost(self):
+        for mod in (self.size, self.tm):
+            low = mod.charges(50000.0, 49000.0, "MIS", "NSE", None, 0.02)
+            high = mod.charges(50000.0, 49000.0, "MIS", "NSE", None, 0.2)
+            self.assertGreater(high["slippage"], low["slippage"])
+            self.assertGreater(high["total"], low["total"])
+
+
 if __name__ == "__main__":
     unittest.main()

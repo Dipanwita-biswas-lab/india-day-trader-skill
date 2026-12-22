@@ -374,11 +374,21 @@ def load_charge_rates(path=CHARGES_PATH, max_age_days=CHARGES_MAX_AGE_DAYS, toda
     return doc, None
 
 
-def charges(buy_value, sell_value, product="MIS", exchange="NSE", rates=None):
+# Slippage is not a broker or regulatory charge (Zerodha publishes no rate for it, so it never
+# comes from trader-in/charges.json): it is your own estimate of how much worse a real fill is
+# than the quoted/simulated price, from the bid-ask spread and market impact. Off (0) unless
+# trader-in/config.json sets slippage_pct (a percent, same convention as cash_buffer_pct),
+# applied per side (so sell_value too); SLIPPAGE_PCT_DEFAULT is only what charges() falls back
+# to when the caller passes neither a config value nor its own slippage_pct=.
+SLIPPAGE_PCT_DEFAULT = 0.0
+
+
+def charges(buy_value, sell_value, product="MIS", exchange="NSE", rates=None, slippage_pct=None):
     """Indian equity round-trip charges in rupees. Brokerage: intraday min(cap, rate) per executed
     order, delivery 0. STT: intraday on the sell, delivery on both. Exchange: NSE or BSE of turnover.
     SEBI on turnover. Stamp duty on the buy. GST on brokerage + exchange + SEBI. Rates come from
-    `rates` (load_charge_rates()'s result) when given, else CHARGES_DEFAULTS."""
+    `rates` (load_charge_rates()'s result) when given, else CHARGES_DEFAULTS. slippage_pct is a
+    percent (e.g. 0.05 = 0.05%) applied to buy_value and sell_value, else SLIPPAGE_PCT_DEFAULT."""
     intraday = str(product).upper() != "CNC"
     r = (rates or CHARGES_DEFAULTS)["equity_intraday" if intraday else "equity_delivery"]
     turnover = buy_value + sell_value
@@ -389,7 +399,10 @@ def charges(buy_value, sell_value, product="MIS", exchange="NSE", rates=None):
     sebi = r["sebi_rate"] * turnover
     stamp = r["stamp_rate_buy"] * buy_value
     gst = r["gst_rate"] * (brokerage + exch + sebi)
-    parts = {"brokerage": brokerage, "stt": stt, "exchange": exch, "sebi": sebi, "stamp": stamp, "gst": gst}
+    slip_rate = (SLIPPAGE_PCT_DEFAULT if slippage_pct is None else slippage_pct) / 100.0
+    slippage = slip_rate * turnover
+    parts = {"brokerage": brokerage, "stt": stt, "exchange": exch, "sebi": sebi, "stamp": stamp, "gst": gst,
+             "slippage": slippage}
     out = {k: round(v, 2) for k, v in parts.items()}
     out["total"] = round(sum(parts.values()), 2)
     return out
@@ -680,14 +693,14 @@ def pct(a, q):
     return a[min(len(a) - 1, int(q * len(a)))]
 
 
-def net_R(R, entry, exit_price, risk, qty, product, exchange, rates=None):
+def net_R(R, entry, exit_price, risk, qty, product, exchange, rates=None, slippage_pct=None):
     """R after the round-trip charges for qty shares bought at entry and sold at exit_price."""
-    return R - charges(entry * qty, exit_price * qty, product, exchange, rates)["total"] / (risk * qty)
+    return R - charges(entry * qty, exit_price * qty, product, exchange, rates, slippage_pct)["total"] / (risk * qty)
 
 
 def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=2,
              qty=1, product="MIS", exchange="NSE", nbars=SESSION_BARS, rates=None,
-             block_bars=BLOCK_BARS):
+             block_bars=BLOCK_BARS, slippage_pct=None):
     """Monte Carlo replays of bars k+1..last for a buy. pool is a block pool (build_block_pool()):
     each draw pulls block_bars consecutive bars from one past session at once, not one bar
     independently, so a replay keeps a real day's own momentum and volatility clustering.
@@ -738,7 +751,7 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
     Rs = [r_target if o == "target" else -1.0 if o == "stop" else (p - entry) / risk
           for o, p in zip(outcomes, closes)]
     exits = [target if o == "target" else stop if o == "stop" else p for o, p in zip(outcomes, closes)]
-    Rn = [net_R(R, entry, x, risk, qty, product, exchange, rates) for R, x in zip(Rs, exits)]
+    Rn = [net_R(R, entry, x, risk, qty, product, exchange, rates, slippage_pct) for R, x in zip(Rs, exits)]
     srt = sorted(closes)
     # percentile bands per bar for the fan chart: a second run of 2,000 paths, same seed
     rng = random.Random(seed)
@@ -792,7 +805,8 @@ def rule_stop(rule, oh, ol, entry):
     return round_to_tick(entry * (1 - rule["stop_pct"] / 100.0), "down")
 
 
-def history_replay(sessions, rule, last, qty_rule, product="MIS", exchange="NSE", rates=None):
+def history_replay(sessions, rule, last, qty_rule, product="MIS", exchange="NSE", rates=None,
+                   slippage_pct=None):
     """The plan's rule on every past full session: entry = the first bar after the
     opening range to close above it (up to the --until bar), then stop first, then
     target, bar by bar, else the close at --until. qty_rule(entry, risk) -> shares,
@@ -825,7 +839,7 @@ def history_replay(sessions, rule, last, qty_rule, product="MIS", exchange="NSE"
         q = qty_rule(e, risk)
         trades.append({"date": d, "time": clock(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
                        "outcome": oc or "close", "R": round(R, 2), "qty": q,
-                       "R_net": round(net_R(R, e, x, risk, q, product, exchange, rates), 2)})
+                       "R_net": round(net_R(R, e, x, risk, q, product, exchange, rates, slippage_pct), 2)})
     return {
         "sessions": len(sessions), "triggered": len(trades),
         "target": sum(1 for x in trades if x["outcome"] == "target"),
@@ -1060,7 +1074,7 @@ def verdict_notes(mc):
 
 def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo",
                  qty=None, risk_inr=None, cas=None, cas_how=None, broker_bars=None, rates=None,
-                 block_bars=BLOCK_BARS):
+                 block_bars=BLOCK_BARS, slippage_pct=None):
     """Chart JSON text + a normalized plan -> the timemachine.json document.
     cas: True / False / None (unknown: the stricter CAS rules). broker_bars: bars from
     read_broker_bars that replace the plan day's Yahoo bars; the history stays on Yahoo."""
@@ -1153,10 +1167,11 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         raise TMError("only %d full session(s) of %s before %s in the data; the time machine needs at least %d"
                       % (len(sessions), sym, plan["date"], MIN_SESSIONS))
     shares, how = resolve_qty(plan, qty, risk_inr)
-    flat = charges(plan["entry"] * shares, plan["entry"] * shares, plan["product"], exchange, rates)
+    flat = charges(plan["entry"] * shares, plan["entry"] * shares, plan["product"], exchange, rates,
+                   slippage_pct)
     pool = build_block_pool(sessions, block_bars)
     mc = simulate(pool, plan["entry"], plan["stop"], plan["target"], k, last, replays, seed, window,
-                  shares, plan["product"], exchange, nbars, rates, block_bars)
+                  shares, plan["product"], exchange, nbars, rates, block_bars, slippage_pct)
     mc = dict(mc, until=clock(until_min), until_from=until_from, pool_sessions=len(sessions), pool_from=sessions[0][0],
               pool_to=sessions[-1][0], qty=shares, qty_from=how, product=plan["product"],
               charges_round_trip=flat["total"], charges_parts=flat,
@@ -1172,7 +1187,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         else:
             budget = DEFAULT_RISK_INR if risk_inr is None else risk_inr
             qrule = lambda e, r: max(1, int(math.floor(budget / r + 1e-9)))
-        history = history_replay(sessions, rule, last, qrule, plan["product"], exchange, rates)
+        history = history_replay(sessions, rule, last, qrule, plan["product"], exchange, rates, slippage_pct)
     else:
         history = {"sessions": len(sessions), "triggered": 0, "rule": None, "trades": [],
                    "note": "skipped: the history replay knows the opening-range breakout (orb) only, "
@@ -1341,8 +1356,9 @@ def compute(a):
     rates, rate_note = load_charge_rates(a.charges, today=to_ist(now).date())
     if rate_note:
         print("Note: " + rate_note + ".", file=sys.stderr)
+    slippage_pct = a.slippage_pct if a.slippage_pct is not None else (read_config(a.config) or {}).get("slippage_pct")
     return time_machine(text, plan, now, a.replays, a.seed, a.window, a.until, source, a.qty, a.risk_inr,
-                        cas, how, broker, rates, a.block_bars)
+                        cas, how, broker, rates, a.block_bars, slippage_pct)
 
 
 def cmd_run(a):
@@ -1403,6 +1419,9 @@ def main(argv=None):
         p.add_argument("--charges", default=CHARGES_PATH,
                        help="Zerodha charge rates (default %s; tools/charges/charges.py fetch "
                             "--write, else the built-in rates)" % CHARGES_PATH)
+        p.add_argument("--slippage-pct", type=float,
+                       help="assume a real fill is this percent worse per side than the quoted "
+                            "price (default: the config's slippage_pct, else %g = off)" % SLIPPAGE_PCT_DEFAULT)
         p.add_argument("--broker-bars", action="append", metavar="FILE",
                        help="a broker's historical-data JSON, e.g. Kite's get_historical_data (5minute), for the plan day only; repeatable")
         p.add_argument("--replays", type=int, default=10000)

@@ -109,7 +109,7 @@ class Example(unittest.TestCase):
         self.assertEqual(m["charges_R"], 0.104)
         self.assertEqual(m["avg_R_net"], -0.082)
         self.assertEqual(m["charges_parts"], {"brokerage": 29.47, "stt": 12.28, "exchange": 2.92, "sebi": 0.1,
-                                              "stamp": 1.47, "gst": 5.85, "total": 52.08})
+                                              "stamp": 1.47, "gst": 5.85, "slippage": 0.0, "total": 52.08})
 
     def test_fingerprints(self):
         m = self.doc["mc"]
@@ -688,6 +688,29 @@ class Cli(unittest.TestCase):
         code, _, err = run(["run", "--symbol", "RELIANCE", "--entry", "1227.8", "--offline", RELIANCE])
         self.assertEqual(code, 1)
         self.assertIn("--stop", err)
+
+    def test_slippage_pct_from_config_is_used_when_no_flag_is_given(self):
+        cfg_path = os.path.join(self.d, "config.json")
+        with open(cfg_path, "w") as fh:
+            json.dump({"slippage_pct": 0.1}, fh)
+        code, text, err = run(["run", "--plan", self.plan, "--config", cfg_path, "--offline", RELIANCE,
+                               "--now", NOW, "--json"])
+        self.assertEqual(code, 0, err)
+        doc = json.loads(text)
+        self.assertEqual(doc["mc"]["avg_R_net"], -0.279)
+        # an explicit flag still wins over the config
+        code, text, err = run(["run", "--plan", self.plan, "--config", cfg_path, "--offline", RELIANCE,
+                               "--now", NOW, "--slippage-pct", "0", "--json"])
+        self.assertEqual(json.loads(text)["mc"]["avg_R_net"], -0.082)
+
+    def test_slippage_pct_flag_only_moves_avg_r_net_not_the_odds(self):
+        code, text, err = run(["run", "--plan", self.plan, "--offline", RELIANCE, "--now", NOW,
+                               "--slippage-pct", "0.1", "--json"])
+        self.assertEqual(code, 0, err)
+        doc = json.loads(text)
+        self.assertEqual((doc["mc"]["p_target"], doc["mc"]["p_stop"]), (0.1866, 0.1371))
+        self.assertEqual(doc["mc"]["avg_R_net"], -0.279)
+        self.assertEqual(doc["mc"]["charges_parts"]["slippage"], 98.22)
 
     def test_offline_folder_and_default_paths(self):
         shutil.copy(RELIANCE, self.d)

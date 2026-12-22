@@ -56,6 +56,8 @@ NSE's F&O list), `--config trader-in/config.json` (its `cas_symbols_extra` /
 consecutive 5-minute bars from one past session at a time, not one bar
 independently, so a replay keeps that day's own momentum and volatility
 clustering; `--block-bars 1` goes back to drawing bars one at a time),
+`--slippage-pct X` (percent per side added to the round-trip charges as your
+own fill-quality estimate; default the config's `slippage_pct`, else 0, off),
 `--offline FILE` (a saved Yahoo chart JSON,
 `.json` or `.json.gz`), `--now "2026-10-19 09:55"` (IST) to pin the clock.
 All times are IST (UTC+05:30, no daylight saving).
@@ -157,7 +159,13 @@ india-broker.
    elsewhere) is used instead when it exists - `python3
    tools/charges/charges.py fetch --write` refreshes it from Zerodha's
    published page every few months; missing, stale or unreadable just
-   falls back to the rates above.
+   falls back to the rates above. None of that is slippage (the gap between
+   the quoted price and what a real order fills at): it is off (0) unless
+   `trader-in/config.json` sets `slippage_pct` (a percent per side,
+   `--slippage-pct` to override it for one run), added as its own line
+   alongside brokerage/STT/etc in both the gross-to-net step and the flat-by
+   close. It only moves the average R, gross and net - never the odds of
+   hitting the target or the stop, which come from the price path alone.
 5. **The history.** The plan's own rule (the same opening range, stop rule
    and target R, stops rounded down to the NSE tick) runs again on every one
    of those past sessions, sized the same way. That is what really happened,

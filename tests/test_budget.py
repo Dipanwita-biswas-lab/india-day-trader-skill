@@ -22,7 +22,7 @@ CONTRACT_CFG = {
     "no_entries_before": "09:30", "no_entries_after": "14:45", "flat_by": "auto",
     "product": "MIS", "exchange": "NSE", "broker": "zerodha", "paper": True, "blocked": [],
     "allow_options": False, "allow_margin": False, "allow_short": False,
-    "cas_symbols_extra": [], "non_cas_symbols": [],
+    "cas_symbols_extra": [], "non_cas_symbols": [], "slippage_pct": 0,
 }
 SHARED = os.path.join(FIX, "shared")
 FO = os.path.join(SHARED, "fo_mktlots-2026-10-23.csv")
@@ -338,6 +338,36 @@ class CasAndKite(unittest.TestCase):
         code, text, _ = run(["--plan", PLAN, "--config", CFG, "--portfolio", "/none", "--now", NOW,
                              "--broker-instrument", KITE_INST])
         self.assertIn("its circuit limits are for one day only, so they are not used", text)
+
+
+class Slippage(unittest.TestCase):
+    """slippage_pct lives in trader-in/config.json (off, 0, unless you set it), read the same way
+    as max_loss_per_trade_inr and the other rules: a --slippage-pct flag overrides it."""
+
+    def test_default_config_has_no_slippage(self):
+        s = size.size_trade(plan(), cfg(), today=TODAY)
+        self.assertEqual(s["charges"]["slippage"], 0.0)
+        self.assertEqual(s["charges"]["total"], 38.82)
+
+    def test_config_slippage_pct_raises_charges_and_shrinks_the_max_loss_shares(self):
+        s = size.size_trade(plan(), cfg(slippage_pct=0.1), today=TODAY)
+        self.assertEqual(s["charges"]["slippage"], 73.29)
+        self.assertEqual(s["charges"]["total"], 112.11)
+        self.assertEqual(s["max_loss"], 487.11)
+        # at 30 shares the position cap used to decide it (the smaller max-loss-at-0-slippage
+        # limit was 36 shares); with real slippage priced in, max loss now binds at the same 30
+        self.assertEqual(s["bound_by"], "max loss")
+
+    def test_cli_slippage_pct_flag_overrides_the_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg_path = os.path.join(d, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump(cfg(slippage_pct=0.1), fh)
+            code, text, _ = run(["--plan", PLAN, "--config", cfg_path, "--portfolio", "/nonexistent",
+                                 "--now", NOW, "--slippage-pct", "0", "--json"])
+            self.assertEqual(code, 0)
+            out = json.loads(text)
+            self.assertEqual(out["sizing"]["charges"]["slippage"], 0.0)
 
 
 class WeightsMode(unittest.TestCase):

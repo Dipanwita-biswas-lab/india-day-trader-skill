@@ -24,5 +24,6 @@
   "allow_margin": false,
   "allow_short": false,
   "cas_symbols_extra": [],
-  "non_cas_symbols": []
+  "non_cas_symbols": [],
+  "slippage_pct": 0
 }

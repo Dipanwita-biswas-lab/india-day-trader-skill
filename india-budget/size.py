@@ -79,6 +79,7 @@ DEFAULTS = {
     "allow_short": False,
     "cas_symbols_extra": [],
     "non_cas_symbols": [],
+    "slippage_pct": 0,
 }
 EPS = 1e-9
 FRESH_MINUTES = 15
@@ -368,11 +369,21 @@ def load_charge_rates(path=CHARGES_PATH, max_age_days=CHARGES_MAX_AGE_DAYS, toda
     return doc, None
 
 
-def charges(buy_value, sell_value, product="MIS", exchange="NSE", rates=None):
+# Slippage is not a broker or regulatory charge (Zerodha publishes no rate for it, so it never
+# comes from trader-in/charges.json): it is your own estimate of how much worse a real fill is
+# than the quoted/simulated price, from the bid-ask spread and market impact. Off (0) unless
+# trader-in/config.json sets slippage_pct (a percent, same convention as cash_buffer_pct),
+# applied per side (so sell_value too); SLIPPAGE_PCT_DEFAULT is only what charges() falls back
+# to when the caller passes neither a config value nor its own slippage_pct=.
+SLIPPAGE_PCT_DEFAULT = 0.0
+
+
+def charges(buy_value, sell_value, product="MIS", exchange="NSE", rates=None, slippage_pct=None):
     """Indian equity round-trip charges in rupees. Brokerage: intraday min(cap, rate) per executed
     order, delivery 0. STT: intraday on the sell, delivery on both. Exchange: NSE or BSE of turnover.
     SEBI on turnover. Stamp duty on the buy. GST on brokerage + exchange + SEBI. Rates come from
-    `rates` (load_charge_rates()'s result) when given, else CHARGES_DEFAULTS."""
+    `rates` (load_charge_rates()'s result) when given, else CHARGES_DEFAULTS. slippage_pct is a
+    percent (e.g. 0.05 = 0.05%) applied to buy_value and sell_value, else SLIPPAGE_PCT_DEFAULT."""
     intraday = str(product).upper() != "CNC"
     r = (rates or CHARGES_DEFAULTS)["equity_intraday" if intraday else "equity_delivery"]
     turnover = buy_value + sell_value
@@ -383,7 +394,10 @@ def charges(buy_value, sell_value, product="MIS", exchange="NSE", rates=None):
     sebi = r["sebi_rate"] * turnover
     stamp = r["stamp_rate_buy"] * buy_value
     gst = r["gst_rate"] * (brokerage + exch + sebi)
-    parts = {"brokerage": brokerage, "stt": stt, "exchange": exch, "sebi": sebi, "stamp": stamp, "gst": gst}
+    slip_rate = (SLIPPAGE_PCT_DEFAULT if slippage_pct is None else slippage_pct) / 100.0
+    slippage = slip_rate * turnover
+    parts = {"brokerage": brokerage, "stt": stt, "exchange": exch, "sebi": sebi, "stamp": stamp, "gst": gst,
+             "slippage": slippage}
     out = {k: round(v, 2) for k, v in parts.items()}
     out["total"] = round(sum(parts.values()), 2)
     return out
@@ -506,28 +520,28 @@ def shares_for(inr_amount, per_share):
     return u // p
 
 
-def loss_at_stop(qty, entry, stop, product="MIS", exchange="NSE", rates=None):
+def loss_at_stop(qty, entry, stop, product="MIS", exchange="NSE", rates=None, slippage_pct=None):
     """(rupees lost if the stop fills exactly at the stop, the charges dict). Charges: buy at the
     entry, sell at the stop."""
     if qty <= 0:
-        return 0.0, charges(0, 0, product, exchange, rates)
-    ch = charges(qty * entry, qty * stop, product, exchange, rates)
+        return 0.0, charges(0, 0, product, exchange, rates, slippage_pct)
+    ch = charges(qty * entry, qty * stop, product, exchange, rates, slippage_pct)
     return round(qty * (paise(entry) - paise(stop)) / 100.0 + ch["total"], 2), ch
 
 
-def max_loss_shares(cap, entry, stop, product="MIS", exchange="NSE", rates=None):
+def max_loss_shares(cap, entry, stop, product="MIS", exchange="NSE", rates=None, slippage_pct=None):
     """The most whole shares whose loss at the stop, charges included, fits in cap."""
     risk = (paise(entry) - paise(stop)) / 100.0
     if cap is None or cap <= 0 or risk <= 0:
         return 0
     n = int(math.floor(cap / risk + EPS))
-    while n > 0 and loss_at_stop(n, entry, stop, product, exchange, rates)[0] > cap + 0.005:
+    while n > 0 and loss_at_stop(n, entry, stop, product, exchange, rates, slippage_pct)[0] > cap + 0.005:
         n -= 1
     return n
 
 
 def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=None, price_source="yahoo",
-               fo=None, cas_flag=None, broker_inst=None, rates=None):
+               fo=None, cas_flag=None, broker_inst=None, rates=None, slippage_pct=None):
     """Pure function: one plan + your rules -> the sizing (a dict). qty may be 0.
 
     limit  the limit price for a LIMIT order (None = MARKET)
@@ -539,6 +553,7 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     broker_inst  this symbol's row from a broker instrument-lookup file (e.g. Kite's search_instruments) for TODAY (tick, circuit limits)"""
     c = dict(DEFAULTS)
     c.update(cfg or {})
+    slippage_pct = slippage_pct if slippage_pct is not None else c.get("slippage_pct")
     if not isinstance(plan, dict):
         raise SizeError("the plan is not a JSON object")
     sym, exchange = parse_symbol(plan.get("symbol"), plan.get("exchange") or c.get("exchange"))
@@ -613,8 +628,8 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     limits = []
     max_loss = _f(c.get("max_loss_per_trade_inr"))
     if max_loss:
-        n = max_loss_shares(max_loss, ref, stop, product, exchange, rates)
-        at_n = loss_at_stop(n, ref, stop, product, exchange, rates)[0]
+        n = max_loss_shares(max_loss, ref, stop, product, exchange, rates, slippage_pct)
+        at_n = loss_at_stop(n, ref, stop, product, exchange, rates, slippage_pct)[0]
         limits.append({"name": "max loss", "inr": max_loss, "per": risk, "shares": n,
                        "how": "%s max loss, %s risk a share + charges (%d -> %s)"
                               % (money(max_loss), _p(risk), n, money(at_n))})
@@ -635,11 +650,11 @@ def size_trade(plan, cfg, budget=None, limit=None, price=None, cash=None, today=
     for l in limits:
         l["binds"] = l["name"] == bound[0]
     cost = round(qty * ref, 2)
-    loss, ch = loss_at_stop(qty, ref, stop, product, exchange, rates)
+    loss, ch = loss_at_stop(qty, ref, stop, product, exchange, rates, slippage_pct)
     refusal = None
     if qty == 0:
         if bound[0] == "max loss":
-            one = loss_at_stop(1, ref, stop, product, exchange, rates)[0]
+            one = loss_at_stop(1, ref, stop, product, exchange, rates, slippage_pct)[0]
             refusal = ("one share loses %s at the stop (entry %s minus stop %s, plus charges), more than your "
                        "%s max loss per trade. No order. Skip this trade, or plan a closer stop with india-exit."
                        % (money(one), _p(ref), _p(stop), money(max_loss)))
@@ -1109,7 +1124,8 @@ def run_plan(a, cfg):
     rates, rate_note = load_charge_rates(a.charges, today=to_ist(now).date())
     if rate_note:
         print("Note: " + rate_note + ".", file=sys.stderr)
-    s = size_trade(plan, cfg, a.budget, limit, price, cash, today, price_source, fo, a.cas, kinst, rates)
+    s = size_trade(plan, cfg, a.budget, limit, price, cash, today, price_source, fo, a.cas, kinst, rates,
+                   a.slippage_pct)
     order = entry_order(s)
     per_symbol = None
     if order and a.write:
@@ -1174,6 +1190,9 @@ def main(argv=None):
     ap.add_argument("--charges", default=CHARGES_PATH,
                     help="Zerodha charge rates (default %s; tools/charges/charges.py fetch --write, "
                          "else the built-in rates)" % CHARGES_PATH)
+    ap.add_argument("--slippage-pct", type=float,
+                    help="assume a real fill is this percent worse per side than the quoted price "
+                         "(default: the config's slippage_pct, else %g = off)" % SLIPPAGE_PCT_DEFAULT)
     ap.add_argument("--cas", choices=["yes", "no"], help="override: is this a closing-auction (F&O) stock?")
     ap.add_argument("--now", help="pretend it is this IST time, e.g. \"2026-10-19 09:50\"")
     ap.add_argument("--write", nargs="?", const="trader-in/orders.json", metavar="PATH",

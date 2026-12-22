@@ -190,3 +190,124 @@ real wins than block-bootstrapped probabilities implied), the block length
 shortening; if real outcomes are more volatile than even the new numbers
 suggest, it may need lengthening. `--block-bars` is a CLI flag specifically
 so this can be tuned without a code change.
+
+## 2026-12-22: ATR-scaled stops added to autopilot's combo search
+
+**Code change (tracked normally):** `tools/autopilot/autopilot.py`'s
+`DEFAULT_STOPS` was `["or-low", "or-mid"]`; it is now `["or-low", "or-mid",
+"atr:1.5", "atr:2.0"]`. `india-exit/exit.py` already supported `--stop
+atr:K` (K times the 14-bar ATR under the entry); autopilot simply never
+tried it. No new mechanism: `best_combo()` already plans and replays every
+`--stops` value generically, so this is a one-line widening of the search,
+plus a scratch-filename sanitizer (`atr:1.5` has a colon) so the candidate
+plan files it writes under `trader-in/_autopilot/` stay valid filenames.
+
+**Why:** the confirmed Priority-1 gap from the 2026-12-22 audit - a fixed
+opening-range stop does not adapt to a stock's own volatility, so a quiet
+stock gets an unnecessarily wide stop (bigger loss at the same position
+size) and a choppy one gets stopped out by ordinary noise even with a
+"reasonable-looking" percent stop. ATR stops size the stop to the stock's
+own recent bar-to-bar range instead of a fixed opening-range distance.
+
+**Live pipeline change:** both scheduled tasks call `autopilot.py run SYM`
+with no `--stops` flag, so every future candidate now has 4 stops x 3
+targets = 12 combos tried instead of 2 x 3 = 6 (roughly double the
+subprocess time per candidate; no new network host, since ATR needs only
+the plan day's own bars, which `india-exit` already fetches the same way
+for its other stop rules). This does not favor ATR stops over the
+opening-range ones: `pick_winner()` still ranks purely by `avg_R_net`
+among combos that clear the floors, whichever stop produced them.
+
+**Evidence at the time this was turned on:** live, run against SCI
+(2026-12-22's real triggered candidate): `exit.py plan --stop atr:1.5`
+gave stop 220.69 (risk 5.63/share, reward:risk 2.0 at a 2R target) versus
+`or-low`'s stop 205.91 (risk 20.41/share, reward:risk only 0.98 at the
+same target) - the ATR stop looks far better on reward:risk alone. But
+the simulation said otherwise: `atr:1.5`'s p_stop was 8.4% against
+`or-low`'s 0% (the tighter stop gets caught by ordinary intraday noise
+that the wider one never would), so `avg_R_net` was worse for every ATR
+combo tried (-0.106 to -0.151) than for `or-low` (-0.042 to -0.042) or
+`or-mid` (-0.064 to -0.064). Then retroactively against the real logged
+trades (AZAD, AFFLE, PIRAMALFIN, BBOX, NATCOPHARM, run through
+`best_combo()` directly on their own logged entry and date): in all 5,
+an `or-low` combo still won (no verdict flip), and every `atr:*` combo's
+`avg_R_net` was worse than the opening-range alternatives in each case.
+Both results together say the same thing: the new stops are genuinely in
+the running (plannable, correctly priced, correctly simulated), and the
+floor-and-rank logic correctly rejects them when they are not actually
+better for that specific setup - exactly what adding an option, rather
+than forcing a particular answer, is supposed to do.
+
+**How to roll this back:**
+1. Live pipeline: add `--stops or-low,or-mid` to the `autopilot.py run`
+   call in both scheduled tasks to go back to searching only the old 2
+   stops, with no code change.
+2. To remove the option entirely: `git revert` the commit that widened
+   `DEFAULT_STOPS` in `tools/autopilot/autopilot.py`.
+
+**When to reconsider:** if ATR combos are consistently filling the
+`candidates` list with worse numbers and never winning across many real
+triggers, they are adding search time for no benefit on this pack's usual
+setups (so far liquid-enough NSE names with normal opening ranges) and
+could be dropped; if a thinner or more volatile stock ever has an ATR
+combo win cleanly, that is the feature doing its job.
+
+## 2026-12-22: slippage modeling added (implemented, off by default)
+
+**Code change (tracked normally):** `charges()` in both
+`india-budget/size.py` and `india-timemachine/timemachine.py` gained a
+`slippage_pct` parameter and a new `slippage` line in its charges
+breakdown: `slippage_pct` percent (per side) of (buy value + sell value),
+added straight into the round-trip total alongside brokerage/STT/
+exchange/SEBI/stamp/GST. Unlike those, slippage is never a Zerodha-
+published rate (nothing to fetch from `tools/charges/charges.py`): it is
+the user's own estimate of how much worse a real fill is than the quoted
+price, from the bid-ask spread and market impact. Resolved the same way
+as the pack's other risk settings - `trader-in/config.json`'s
+`slippage_pct` (default 0, off), overridable per run with `--slippage-pct`
+on either script - threaded through every place `charges()` is already
+called (`loss_at_stop`, `max_loss_shares`, `size_trade`, `net_R`,
+`simulate`, `history_replay`, `time_machine`), so when it is set it raises
+the max loss at the stop in `india-budget` the same way a worse charge
+rate would, and lowers `avg_R` / `avg_R_net` in `india-timemachine` the
+same way a bigger round-trip charge would - never the simulated odds of
+hitting the target or the stop, which come only from the price path.
+
+**Why:** the confirmed Priority-1 gap from the 2026-12-22 audit - the
+pack's net-of-charges math already counted Zerodha's own fees but assumed
+every fill happens at exactly the quoted/simulated price, which is never
+quite true in a real fast-moving entry or stop-loss fill.
+
+**Live pipeline change: none yet.** `trader-in/config.json`'s
+`slippage_pct` is unset, so `charges()` falls back to
+`SLIPPAGE_PCT_DEFAULT = 0` and every live number is unchanged - confirmed
+by the full test suite (520+ tests) passing with no numeric updates
+needed anywhere except the tests written for this feature itself. This is
+a judgment call about the user's own execution quality (which varies by
+how liquid the stocks traded are), not a stale-constant bug like the
+Zerodha charges rate, so it is left off until the user picks a value
+rather than guessed on their behalf.
+
+**Evidence of the real effect once set:** retroactively against the 5
+real logged trades, `--slippage-pct 0.05` (0.05% a side, 0.10% round
+trip) versus the `0` baseline:
+
+| Symbol | avg_R_net at 0% | avg_R_net at 0.05% a side |
+|---|---|---|
+| AZAD | -0.030 | -0.049 |
+| AFFLE | -0.048 | -0.067 |
+| PIRAMALFIN | -0.056 | -0.090 |
+| BBOX | -0.028 | -0.047 |
+| NATCOPHARM | -0.137 | -0.186 |
+
+p_target and p_stop were identical at both settings in all 5 cases, as
+expected (slippage prices the fill, not the path).
+
+**How to roll this back:** nothing to roll back live (it is off); to
+remove the option entirely, `git revert` the commit that added
+`slippage_pct` to `charges()` in both scripts.
+
+**When to reconsider:** if the user sets a `slippage_pct` value, re-check
+whether it is changing any `ready` -> `marginal` verdicts on real
+candidates over the following weeks, the same way the other Priority-1
+changes were checked in.
