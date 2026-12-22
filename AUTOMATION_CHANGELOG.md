@@ -252,7 +252,7 @@ setups (so far liquid-enough NSE names with normal opening ranges) and
 could be dropped; if a thinner or more volatile stock ever has an ATR
 combo win cleanly, that is the feature doing its job.
 
-## 2026-12-22: slippage modeling added (implemented, off by default)
+## 2026-12-22: slippage modeling added, then turned on at 0.05% a side
 
 **Code change (tracked normally):** `charges()` in both
 `india-budget/size.py` and `india-timemachine/timemachine.py` gained a
@@ -278,15 +278,21 @@ pack's net-of-charges math already counted Zerodha's own fees but assumed
 every fill happens at exactly the quoted/simulated price, which is never
 quite true in a real fast-moving entry or stop-loss fill.
 
-**Live pipeline change: none yet.** `trader-in/config.json`'s
-`slippage_pct` is unset, so `charges()` falls back to
-`SLIPPAGE_PCT_DEFAULT = 0` and every live number is unchanged - confirmed
-by the full test suite (520+ tests) passing with no numeric updates
-needed anywhere except the tests written for this feature itself. This is
-a judgment call about the user's own execution quality (which varies by
-how liquid the stocks traded are), not a stale-constant bug like the
-Zerodha charges rate, so it is left off until the user picks a value
-rather than guessed on their behalf.
+**Live pipeline change:** the code shipped with `trader-in/config.json`'s
+`slippage_pct` unset, so `charges()` fell back to `SLIPPAGE_PCT_DEFAULT =
+0` and every live number was unchanged at first - confirmed by the full
+test suite (520+ tests) passing with no numeric updates needed anywhere
+except the tests written for this feature itself. This was a judgment
+call about the user's own execution quality (which varies by how liquid
+the stocks traded are), not a stale-constant bug like the Zerodha charges
+rate, so it was left off until the user picked a value rather than
+guessed on their behalf. Later the same day the user asked to set it:
+`trader-in/config.json` (gitignored, not tracked - this is a live-only
+change, like the scheduled-task prompts above) now has `"slippage_pct":
+0.05`. From the next autopilot run on, every candidate's max loss and
+net-of-charges expected R include a 0.05%-a-side fill-quality estimate on
+top of Zerodha's own charges; the simulated odds of hitting the target or
+the stop are unaffected (slippage prices the fill, not the path).
 
 **Evidence of the real effect once set:** retroactively against the 5
 real logged trades, `--slippage-pct 0.05` (0.05% a side, 0.10% round
@@ -303,11 +309,16 @@ trip) versus the `0` baseline:
 p_target and p_stop were identical at both settings in all 5 cases, as
 expected (slippage prices the fill, not the path).
 
-**How to roll this back:** nothing to roll back live (it is off); to
-remove the option entirely, `git revert` the commit that added
-`slippage_pct` to `charges()` in both scripts.
+**How to roll this back:**
+1. Live pipeline: set `"slippage_pct": 0` (or remove the key) in
+   `trader-in/config.json` to go back to no slippage assumed, no code
+   change.
+2. To remove the option entirely: `git revert` the commit that added
+   `slippage_pct` to `charges()` in both scripts.
 
-**When to reconsider:** if the user sets a `slippage_pct` value, re-check
-whether it is changing any `ready` -> `marginal` verdicts on real
-candidates over the following weeks, the same way the other Priority-1
-changes were checked in.
+**When to reconsider:** watch whether 0.05% a side is changing any
+`ready` -> `marginal` verdicts on real candidates over the following
+weeks, the same way the other Priority-1 changes were checked in. If the
+symbols autopilot finds skew toward thinner, more volatile small-caps
+(the opening-range scan has mostly done this so far), 0.05% may be too
+low a real-world estimate and worth raising.
