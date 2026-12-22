@@ -797,8 +797,21 @@ def prev_session_close(chart, day):
     return None, None
 
 
+def session_vwap(bars):
+    """{slot: cumulative volume-weighted average price as of that bar's close}, from the
+    session's first bar (slot 0) through each bar in turn. None where no volume has traded
+    yet (Yahoo books 0 on most NSE 09:15 bars)."""
+    out = {}
+    cum_pv = cum_v = 0.0
+    for b in sorted(bars, key=lambda x: x["slot"]):
+        cum_pv += (b["h"] + b["l"] + b["c"]) / 3.0 * b["v"]
+        cum_v += b["v"]
+        out[b["slot"]] = (cum_pv / cum_v) if cum_v else None
+    return out
+
+
 def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=None,
-             min_volume_x=None, cfg=None, cas=None, buffer_pct=0):
+             min_volume_x=None, cfg=None, cas=None, buffer_pct=0, require_vwap=False):
     """Pure function: the setup's status at now_utc from one session's bars."""
     cfg = cfg or dict(DEFAULTS)
     if interval not in INTERVALS:
@@ -826,6 +839,7 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
            "now": local.strftime("%Y-%m-%d %H:%M:%S"), "status": "waiting",
            "phase": "", "reason": "", "opening_range": None, "level": None, "trigger": None,
            "last": None, "forming": None, "min_volume_x": min_volume_x, "buffer_pct": buffer_pct or None,
+           "require_vwap": require_vwap or None,
            "prev_close": pc, "prev_close_source": pc_src, "calendar_known": day.year in CALENDAR_YEARS, "_bars": []}
     dt = chart.get("data_time")
     res["data_time"] = to_ist(utc_of(dt)).strftime("%Y-%m-%d %H:%M:%S") if dt else None
@@ -878,6 +892,8 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
             res["forming"] = {"bar_start": hm(b["et"]), "closes": ampm(b["end"]), "price": r2(b["c"])}
     res["_bars"] = bars
     res["bars_closed"] = len(bars)
+    vwaps = session_vwap(bars) if require_vwap else {}
+    res["_vwaps"] = vwaps
 
     if local < open_dt:
         pre = (" (pre-open order entry %s)" % rules["pre_open"]) if local.time() >= PRE_OPEN else ""
@@ -913,7 +929,7 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
     res["level"] = r2(lvl)
 
     first_slot = n_or if setup == "orb" else 0
-    trig, thin = None, []
+    trig, thin, below_vwap = None, [], []
     for b in bars:
         if b["slot"] < first_slot or b["end"] < before or b["end"] > cutoff:
             continue
@@ -922,6 +938,11 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
             if min_volume_x and (vx is None or vx < min_volume_x):
                 thin.append(b)
                 continue
+            if require_vwap:
+                vw = vwaps.get(b["slot"])
+                if vw is None or b["c"] <= vw:
+                    below_vwap.append(b)
+                    continue
             trig = b
             break
     last = bars[-1] if bars else None
@@ -935,7 +956,9 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
                    reason="the %s bar closed above %s" % (short(trig["et"]), "the range high" if setup == "orb" else "the level"))
         res["trigger"] = {"time": ampm(trig["end"]), "close_time": hm(trig["end"]), "bar_start": hm(trig["et"]),
                           "bar_index": trig["slot"], "price": r2(trig["c"]), "close": trig["c"],
-                          "volume": trig["v"], "volume_x": r2(vx), "pct_over": r2(100.0 * (trig["c"] / lvl - 1))}
+                          "volume": trig["v"], "volume_x": r2(vx), "pct_over": r2(100.0 * (trig["c"] / lvl - 1)),
+                          "vwap": r2(vwaps[trig["slot"]]) if require_vwap and vwaps.get(trig["slot"]) is not None
+                          else None}
         res["minutes_since"] = int((local - trig["end"]).total_seconds() // 60)
         if dt and utc_of(dt) < ist_to_utc(trig["end"]):
             res["data_note"] = ("Yahoo's last trade is %s, before this bar closed: its close can still move a tick or two"
@@ -957,6 +980,12 @@ def evaluate(chart, now_utc, setup="orb", or_minutes=15, interval="5m", level=No
     if last["c"] > lvl and last in thin:
         res["reason"] = "the %s bar closed above at %s but on %.2fx the range's volume, under your %.2fx" % (
             short(last["et"]), inr(last["c"]), last["v"] / avg_vol if avg_vol else 0, min_volume_x)
+    elif last["c"] > lvl and last in below_vwap:
+        vw = vwaps.get(last["slot"])
+        res["reason"] = ("the %s bar closed above at %s but no volume has traded yet to compute a VWAP"
+                         % (short(last["et"]), inr(last["c"]))) if vw is None else (
+            "the %s bar closed above at %s but under its own VWAP %s (volume-weighted average price since the open)"
+            % (short(last["et"]), inr(last["c"]), inr(vw)))
     elif last["c"] > lvl and last["end"] < before:
         res["reason"] = "the %s bar closed above at %s, but no entries before %s (config)" % (
             short(last["et"]), inr(last["c"]), short(before))
@@ -1037,12 +1066,13 @@ def describe(res):
     label = PHASE_LABEL.get(res["phase"]) or LABEL.get(res["status"], res["status"].upper())
     t = res.get("trigger")
     if t:
-        out.append("TRIGGERED %s at %s: the %s bar (bar %d) closed above %s %s (%+.2f%%%s%s)." % (
+        out.append("TRIGGERED %s at %s: the %s bar (bar %d) closed above %s %s (%+.2f%%%s%s%s)." % (
             t["time"], inr(t["price"]), short(datetime.datetime.strptime(t["bar_start"], "%H:%M")), t["bar_index"],
             "the range high plus buffer" if res["setup"] == "orb" and res.get("buffer_pct")
             else "the range high" if res["setup"] == "orb" else "the level", inr(res["level"]), t["pct_over"],
             (", %.2fx the range's volume" % t["volume_x"]) if res.get("min_volume_x") and t.get("volume_x") else "",
-            tag))
+            (", also above its own VWAP %s" % inr(t["vwap"])) if res.get("require_vwap") and t.get("vwap") is not None
+            else "", tag))
         step = INTERVALS[res["interval"]] // 60
         if res.get("minutes_since", 0) > step and res.get("last"):
             out.append("That was %d minutes ago; the last close is %s (%s bar%s). A late entry is a different "
@@ -1102,8 +1132,11 @@ def bar_line(b, res):
         note = "above %s" % inr(lvl)
         if res["setup"] == "level" or b["slot"] >= n_or:
             avg = orr.get("avg_volume")
+            vw = (res.get("_vwaps") or {}).get(b["slot"])
             if res.get("min_volume_x") and avg:
                 note += ", but volume %.2fx is under %.2fx" % (b["v"] / float(avg), res["min_volume_x"])
+            elif res.get("require_vwap") and vw is not None and b["c"] <= vw:
+                note += ", but under its own VWAP %s" % inr(vw)
             elif b["end"] < datetime.datetime.combine(b["et"].date(), parse_hhmm(res["no_entries_before"], "x")):
                 note += ", but no entries before %s" % res["no_entries_before"]
     else:
@@ -1230,7 +1263,8 @@ def _opts(a, cfg):
     if a.buffer_pct and a.setup != "orb":
         raise EntryError("--buffer-pct is for --setup orb (a level trigger has no range to buffer)")
     return {"setup": a.setup, "or_minutes": a.or_minutes, "interval": a.interval, "level": a.level,
-            "min_volume_x": a.min_volume_x, "cfg": cfg, "buffer_pct": a.buffer_pct or 0}
+            "min_volume_x": a.min_volume_x, "cfg": cfg, "buffer_pct": a.buffer_pct or 0,
+            "require_vwap": a.require_vwap}
 
 
 def _cas(a, sym):
@@ -1409,6 +1443,9 @@ def main(argv=None):
         p.add_argument("--interval", choices=["5m", "1m"], default="5m")
         p.add_argument("--level", type=float, help="the price to close above (--setup level)")
         p.add_argument("--min-volume-x", type=float, help="trigger bar volume vs the range bars' average")
+        p.add_argument("--require-vwap", action="store_true",
+                       help="also require the trigger bar's close above the session's own VWAP so far "
+                            "(volume-weighted average price since 9:15): a trend confirmation on top of the level")
         p.add_argument("--buffer-pct", type=float, default=0.0,
                        help="(--setup orb only) require the close to clear the range high by this %% of "
                             "the range's own width, not just touch it. Default 0 (the plain range high).")
