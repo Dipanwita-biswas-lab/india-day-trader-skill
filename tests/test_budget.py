@@ -45,6 +45,11 @@ def plan(**over):
 
 
 def run(argv):
+    # Isolated from whatever trader-in/charges.json the real repo happens to have (tools/charges's
+    # own tests cover that file): every test here keeps using the built-in charge rates, unless a
+    # test passes its own --charges.
+    if "--charges" not in argv:
+        argv = argv + ["--charges", "/nonexistent"]
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
         code = size.main(argv)

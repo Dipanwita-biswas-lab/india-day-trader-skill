@@ -106,6 +106,9 @@ SAMPLE_PATHS = 160
 BAND_PATHS = 2000
 BAND_Q = (0.05, 0.25, 0.5, 0.75, 0.95)
 HIST_BINS = 24
+BLOCK_BARS = 4       # 20 minutes: draw this many consecutive bars from one past session at a
+                      # time, not one bar independently, so a replay keeps a real day's own
+                      # momentum and volatility clustering instead of reshuffling every 5 minutes
 COIN_FLIP = 0.05     # verdict thresholds, see the docstring
 STRONG = 0.15
 MANY_NEITHER = 0.40
@@ -329,20 +332,63 @@ def round_to_tick(price, mode="nearest"):
     return round(k * t / 100.0, 2)
 
 
-def charges(buy_value, sell_value, product="MIS", exchange="NSE"):
-    """Indian equity round-trip charges in rupees, Zerodha's list as of 2026-10: check your broker's
-    charge list. Brokerage: intraday min(20, 0.03 %) per executed order, delivery 0. STT: intraday
-    0.025 % on the sell, delivery 0.1 % on both. Exchange: NSE 0.00297 %, BSE 0.00375 % of turnover.
-    SEBI: Rs 10 a crore. Stamp duty on the buy: intraday 0.003 %, delivery 0.015 %. GST 18 % on
-    brokerage + exchange + SEBI."""
+# Zerodha's published equity rates as of 2026-10 (check your broker's own charge list): the
+# built-in fallback used whenever trader-in/charges.json (tools/charges/charges.py fetch --write,
+# refreshed every ~3 months from https://zerodha.com/charges/#tab-equities) is missing, stale or
+# unreadable, so a network hiccup here never breaks a replay.
+CHARGES_PATH = os.path.join("trader-in", "charges.json")
+CHARGES_MAX_AGE_DAYS = 100  # "once every 3 months"
+CHARGES_DEFAULTS = {
+    "equity_intraday": {"brokerage_rate": 0.0003, "brokerage_cap": 20.0, "stt_rate_sell": 0.00025,
+                        "nse_txn_rate": 0.0000297, "bse_txn_rate": 0.0000375, "sebi_rate": 0.000001,
+                        "stamp_rate_buy": 0.00003, "gst_rate": 0.18},
+    "equity_delivery": {"brokerage_rate": 0.0, "brokerage_cap": 0.0, "stt_rate_both": 0.001,
+                        "nse_txn_rate": 0.0000297, "bse_txn_rate": 0.0000375, "sebi_rate": 0.000001,
+                        "stamp_rate_buy": 0.00015, "gst_rate": 0.18},
+}
+CHARGES_FIELDS = {"equity_intraday": ("brokerage_rate", "brokerage_cap", "stt_rate_sell", "nse_txn_rate",
+                                      "bse_txn_rate", "sebi_rate", "stamp_rate_buy", "gst_rate"),
+                  "equity_delivery": ("stt_rate_both", "nse_txn_rate", "bse_txn_rate", "sebi_rate",
+                                      "stamp_rate_buy", "gst_rate")}
+
+
+def load_charge_rates(path=CHARGES_PATH, max_age_days=CHARGES_MAX_AGE_DAYS, today=None):
+    """(rates, note). rates is None to use charges()'s own CHARGES_DEFAULTS (the normal state until
+    tools/charges/charges.py fetch --write has ever run: no note for that). note, when not None,
+    explains why a rates.json that does exist was not used (stale or incomplete)."""
+    if not os.path.exists(path):
+        return None, None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        fetched = datetime.date.fromisoformat(doc["fetched"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, "%s is not a valid charges file: using the built-in rates" % path
+    age = ((today or datetime.date.today()) - fetched).days
+    if age > max_age_days:
+        return None, ("%s was fetched %s, %d days ago (over %d): using the built-in rates; run "
+                      "tools/charges/charges.py fetch --write" % (path, doc["fetched"], age, max_age_days))
+    for key, fields in CHARGES_FIELDS.items():
+        if key not in doc or any(f not in doc[key] for f in fields):
+            return None, "%s is missing fields: using the built-in rates" % path
+    return doc, None
+
+
+def charges(buy_value, sell_value, product="MIS", exchange="NSE", rates=None):
+    """Indian equity round-trip charges in rupees. Brokerage: intraday min(cap, rate) per executed
+    order, delivery 0. STT: intraday on the sell, delivery on both. Exchange: NSE or BSE of turnover.
+    SEBI on turnover. Stamp duty on the buy. GST on brokerage + exchange + SEBI. Rates come from
+    `rates` (load_charge_rates()'s result) when given, else CHARGES_DEFAULTS."""
     intraday = str(product).upper() != "CNC"
+    r = (rates or CHARGES_DEFAULTS)["equity_intraday" if intraday else "equity_delivery"]
     turnover = buy_value + sell_value
-    brokerage = sum(min(20.0, 0.0003 * v) for v in (buy_value, sell_value) if v > 0) if intraday else 0.0
-    stt = 0.00025 * sell_value if intraday else 0.001 * turnover
-    exch = (0.0000375 if str(exchange).upper() == "BSE" else 0.0000297) * turnover
-    sebi = 0.000001 * turnover
-    stamp = (0.00003 if intraday else 0.00015) * buy_value
-    gst = 0.18 * (brokerage + exch + sebi)
+    brokerage = sum(min(r["brokerage_cap"], r["brokerage_rate"] * v) for v in (buy_value, sell_value) if v > 0) \
+        if intraday else 0.0
+    stt = r["stt_rate_sell"] * sell_value if intraday else r["stt_rate_both"] * turnover
+    exch = (r["bse_txn_rate"] if str(exchange).upper() == "BSE" else r["nse_txn_rate"]) * turnover
+    sebi = r["sebi_rate"] * turnover
+    stamp = r["stamp_rate_buy"] * buy_value
+    gst = r["gst_rate"] * (brokerage + exch + sebi)
     parts = {"brokerage": brokerage, "stt": stt, "exchange": exch, "sebi": sebi, "stamp": stamp, "gst": gst}
     out = {k: round(v, 2) for k, v in parts.items()}
     out["total"] = round(sum(parts.values()), 2)
@@ -612,34 +658,58 @@ def full_sessions(days, before, cas=None):
 
 # ---------------------------------------------------------------- the simulation
 
-def build_pool(sessions):
-    """pool[i] = every past session's bar i as (o, h, l, c) / bar i-1's close, in date order."""
-    pool = [[] for _ in range(SESSION_BARS)]
+def build_block_pool(sessions, block_bars=BLOCK_BARS):
+    """blocks[i] = every past session's own run of up to block_bars consecutive bars starting at
+    bar i, each bar as (o, h, l, c) / the previous bar's close, chained within that one session
+    (so the block's internal sequence is a real stretch of one real day, not a reshuffle).
+    Shorter near a session's own end (fewer than block_bars bars left): still one entry, just
+    shorter, never dropped. block_bars=1 reduces to the old one-bar-at-a-time pool exactly."""
+    blocks = [[] for _ in range(SESSION_BARS)]
     for _, D in sessions:
-        for i in range(1, len(D)):
-            pc = D[i - 1]["c"]
-            pool[i].append((D[i]["o"] / pc, D[i]["h"] / pc, D[i]["l"] / pc, D[i]["c"] / pc))
-    return pool
+        n = len(D)
+        for i in range(1, n):
+            run = []
+            for j in range(i, min(i + block_bars, n)):
+                pc = D[j - 1]["c"]
+                run.append((D[j]["o"] / pc, D[j]["h"] / pc, D[j]["l"] / pc, D[j]["c"] / pc))
+            blocks[i].append(tuple(run))
+    return blocks
 
 
 def pct(a, q):
     return a[min(len(a) - 1, int(q * len(a)))]
 
 
-def net_R(R, entry, exit_price, risk, qty, product, exchange):
+def net_R(R, entry, exit_price, risk, qty, product, exchange, rates=None):
     """R after the round-trip charges for qty shares bought at entry and sold at exit_price."""
-    return R - charges(entry * qty, exit_price * qty, product, exchange)["total"] / (risk * qty)
+    return R - charges(entry * qty, exit_price * qty, product, exchange, rates)["total"] / (risk * qty)
 
 
 def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=2,
-             qty=1, product="MIS", exchange="NSE", nbars=SESSION_BARS):
-    """Monte Carlo replays of bars k+1..last for a buy. Same draws and order as the original.
+             qty=1, product="MIS", exchange="NSE", nbars=SESSION_BARS, rates=None,
+             block_bars=BLOCK_BARS):
+    """Monte Carlo replays of bars k+1..last for a buy. pool is a block pool (build_block_pool()):
+    each draw pulls block_bars consecutive bars from one past session at once, not one bar
+    independently, so a replay keeps a real day's own momentum and volatility clustering.
+    block_bars=1 draws one bar at a time, same as the original independent-bar design.
     nbars = the plan day's session length (72 for a CAS day): slots are kept in 1..nbars-1."""
     risk = entry - stop
     r_target = round((target - entry) / risk, 4)
 
     def slot(rng, i):
         return i if window == 0 else min(nbars - 1, max(1, i + rng.randint(-window, window)))
+
+    def bars(rng, choice):
+        """Yield (o, h, l, c) one bar at a time from k+1 to last, drawing a fresh block (from
+        one past session, at the current bar's own jittered slot) whenever the previous block
+        runs out."""
+        i = k + 1
+        while i <= last:
+            for ohlc in choice(pool[slot(rng, i)]):
+                if i > last:
+                    return
+                yield ohlc
+                i += 1
 
     rng = random.Random(seed)
     choice = rng.choice
@@ -649,8 +719,7 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
         outcome = None
         keep = n < SAMPLE_PATHS
         path = [entry]
-        for i in range(k + 1, last + 1):
-            o, h, l, c = choice(pool[slot(rng, i)])
+        for o, h, l, c in bars(rng, choice):
             hi, lo, cl = p * h, p * l, p * c
             if outcome is None:
                 if lo <= stop:
@@ -669,7 +738,7 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
     Rs = [r_target if o == "target" else -1.0 if o == "stop" else (p - entry) / risk
           for o, p in zip(outcomes, closes)]
     exits = [target if o == "target" else stop if o == "stop" else p for o, p in zip(outcomes, closes)]
-    Rn = [net_R(R, entry, x, risk, qty, product, exchange) for R, x in zip(Rs, exits)]
+    Rn = [net_R(R, entry, x, risk, qty, product, exchange, rates) for R, x in zip(Rs, exits)]
     srt = sorted(closes)
     # percentile bands per bar for the fan chart: a second run of 2,000 paths, same seed
     rng = random.Random(seed)
@@ -678,8 +747,7 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
     for n in range(BAND_PATHS):
         p = entry
         path = [entry]
-        for i in range(k + 1, last + 1):
-            o, h, l, c = choice(pool[slot(rng, i)])
+        for o, h, l, c in bars(rng, choice):
             p = p * c
             path.append(p)
         allp.append(path)
@@ -695,7 +763,7 @@ def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=
         if 0 <= b < HIST_BINS:
             bins[b] += 1
     return {
-        "replays": replays, "seed": seed, "window": window, "bars_left": last - k,
+        "replays": replays, "seed": seed, "window": window, "block_bars": block_bars, "bars_left": last - k,
         "p_target": round(cnt["target"] / replays, 4), "p_stop": round(cnt["stop"] / replays, 4),
         "p_neither": round(cnt["close"] / replays, 4), "p_green": round(green / replays, 4),
         "median_close": round(pct(srt, 0.5), 2), "p5_close": round(pct(srt, 0.05), 2),
@@ -724,7 +792,7 @@ def rule_stop(rule, oh, ol, entry):
     return round_to_tick(entry * (1 - rule["stop_pct"] / 100.0), "down")
 
 
-def history_replay(sessions, rule, last, qty_rule, product="MIS", exchange="NSE"):
+def history_replay(sessions, rule, last, qty_rule, product="MIS", exchange="NSE", rates=None):
     """The plan's rule on every past full session: entry = the first bar after the
     opening range to close above it (up to the --until bar), then stop first, then
     target, bar by bar, else the close at --until. qty_rule(entry, risk) -> shares,
@@ -757,7 +825,7 @@ def history_replay(sessions, rule, last, qty_rule, product="MIS", exchange="NSE"
         q = qty_rule(e, risk)
         trades.append({"date": d, "time": clock(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
                        "outcome": oc or "close", "R": round(R, 2), "qty": q,
-                       "R_net": round(net_R(R, e, x, risk, q, product, exchange), 2)})
+                       "R_net": round(net_R(R, e, x, risk, q, product, exchange, rates), 2)})
     return {
         "sessions": len(sessions), "triggered": len(trades),
         "target": sum(1 for x in trades if x["outcome"] == "target"),
@@ -991,7 +1059,8 @@ def verdict_notes(mc):
 
 
 def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo",
-                 qty=None, risk_inr=None, cas=None, cas_how=None, broker_bars=None):
+                 qty=None, risk_inr=None, cas=None, cas_how=None, broker_bars=None, rates=None,
+                 block_bars=BLOCK_BARS):
     """Chart JSON text + a normalized plan -> the timemachine.json document.
     cas: True / False / None (unknown: the stricter CAS rules). broker_bars: bars from
     read_broker_bars that replace the plan day's Yahoo bars; the history stays on Yahoo."""
@@ -1001,6 +1070,8 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         raise TMError("--replays must be between 1 and 1,000,000")
     if not 0 <= window <= 10:
         raise TMError("--window must be between 0 and 10 bars")
+    if not 1 <= block_bars <= 20:
+        raise TMError("--block-bars must be between 1 and 20 bars")
     sym, exchange = plan["symbol"], plan["exchange"]
     ysym = yahoo_symbol(sym, exchange)
     result = chart_result(text, ysym)
@@ -1082,10 +1153,10 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         raise TMError("only %d full session(s) of %s before %s in the data; the time machine needs at least %d"
                       % (len(sessions), sym, plan["date"], MIN_SESSIONS))
     shares, how = resolve_qty(plan, qty, risk_inr)
-    flat = charges(plan["entry"] * shares, plan["entry"] * shares, plan["product"], exchange)
-    pool = build_pool(sessions)
+    flat = charges(plan["entry"] * shares, plan["entry"] * shares, plan["product"], exchange, rates)
+    pool = build_block_pool(sessions, block_bars)
     mc = simulate(pool, plan["entry"], plan["stop"], plan["target"], k, last, replays, seed, window,
-                  shares, plan["product"], exchange, nbars)
+                  shares, plan["product"], exchange, nbars, rates, block_bars)
     mc = dict(mc, until=clock(until_min), until_from=until_from, pool_sessions=len(sessions), pool_from=sessions[0][0],
               pool_to=sessions[-1][0], qty=shares, qty_from=how, product=plan["product"],
               charges_round_trip=flat["total"], charges_parts=flat,
@@ -1101,7 +1172,7 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         else:
             budget = DEFAULT_RISK_INR if risk_inr is None else risk_inr
             qrule = lambda e, r: max(1, int(math.floor(budget / r + 1e-9)))
-        history = history_replay(sessions, rule, last, qrule, plan["product"], exchange)
+        history = history_replay(sessions, rule, last, qrule, plan["product"], exchange, rates)
     else:
         history = {"sessions": len(sessions), "triggered": 0, "rule": None, "trades": [],
                    "note": "skipped: the history replay knows the opening-range breakout (orb) only, "
@@ -1267,8 +1338,11 @@ def compute(a):
     cas, how = cas_status(plan["symbol"], a.cas, read_config(a.config), today=to_ist(now).date(),
                           online=not a.offline)
     broker = read_broker_bars(a.broker_bars, now) if a.broker_bars else None
+    rates, rate_note = load_charge_rates(a.charges, today=to_ist(now).date())
+    if rate_note:
+        print("Note: " + rate_note + ".", file=sys.stderr)
     return time_machine(text, plan, now, a.replays, a.seed, a.window, a.until, source, a.qty, a.risk_inr,
-                        cas, how, broker)
+                        cas, how, broker, rates, a.block_bars)
 
 
 def cmd_run(a):
@@ -1326,11 +1400,18 @@ def main(argv=None):
         p.add_argument("--cas", choices=["yes", "no"], help="override the NSE F&O list: is this a CAS stock?")
         p.add_argument("--config", default=os.path.join("trader-in", "config.json"),
                        help="for cas_symbols_extra / non_cas_symbols")
+        p.add_argument("--charges", default=CHARGES_PATH,
+                       help="Zerodha charge rates (default %s; tools/charges/charges.py fetch "
+                            "--write, else the built-in rates)" % CHARGES_PATH)
         p.add_argument("--broker-bars", action="append", metavar="FILE",
                        help="a broker's historical-data JSON, e.g. Kite's get_historical_data (5minute), for the plan day only; repeatable")
         p.add_argument("--replays", type=int, default=10000)
         p.add_argument("--seed", type=int, default=19)
         p.add_argument("--window", type=int, default=2, help="draw from the same time of day +- this many bars")
+        p.add_argument("--block-bars", type=int, default=BLOCK_BARS,
+                       help="draw this many consecutive bars from one past session at a time, not "
+                            "one bar independently (default %d; 1 = the old independent-bar draw)"
+                            % BLOCK_BARS)
         p.add_argument("--until", help="end each replay at this IST time (default the plan's flat_by, else 15:00 CAS / 15:10)")
         p.add_argument("--offline", metavar="FILE", help="a saved Yahoo chart JSON (.json or .json.gz), no network")
         p.add_argument("--now", help='pretend it is this time ("2026-10-19 09:55" IST, or ISO with Z)')

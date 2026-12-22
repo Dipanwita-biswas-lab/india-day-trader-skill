@@ -149,6 +149,14 @@ duty 0.003% on the intraday buy (0.015% delivery); GST 18% on brokerage,
 exchange and SEBI. The max loss at the stop = shares x (entry minus stop) +
 charges for buying at the entry and selling at the stop.
 
+These are only the fallback. If `trader-in/charges.json` exists and is
+under 100 days old, its rates are used instead (`--charges FILE` to point
+elsewhere): run `python3 tools/charges/charges.py fetch --write` every few
+months to refresh it straight from Zerodha's published page
+(zerodha.com/charges), or `tools/charges/charges.py check` to see how old
+the current one is. Missing, stale or unreadable just falls back to the
+rates above - never an error.
+
 The entry it sizes at: the limit price with `--limit`. For a market order,
 the plan's entry, or the price in `trader-in/prices.json` if it is fresh
 (under 15 minutes old) and higher. A price that ran up since the plan means

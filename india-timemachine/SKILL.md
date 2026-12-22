@@ -52,7 +52,11 @@ Other flags: `--exchange NSE|BSE` (or write `RELIANCE.BO`, `BSE:RELIANCE`, a
 `--flat-by 15:00` (with `--symbol`; default `auto`), `--cas yes|no` (override
 NSE's F&O list), `--config trader-in/config.json` (its `cas_symbols_extra` /
 `non_cas_symbols` lists), `--broker-bars FILE` (repeatable), `--replays N`, `--seed N` (default 19),
-`--window N` (default 2 bars), `--offline FILE` (a saved Yahoo chart JSON,
+`--window N` (default 2 bars), `--block-bars N` (default 4: draws this many
+consecutive 5-minute bars from one past session at a time, not one bar
+independently, so a replay keeps that day's own momentum and volatility
+clustering; `--block-bars 1` goes back to drawing bars one at a time),
+`--offline FILE` (a saved Yahoo chart JSON,
 `.json` or `.json.gz`), `--now "2026-10-19 09:55"` (IST) to pin the clock.
 All times are IST (UTC+05:30, no daylight saving).
 
@@ -148,7 +152,12 @@ india-broker.
    min(Rs 20, 0.03 %) an order), STT 0.025 % on the sell, NSE exchange
    charge 0.00297 % (BSE 0.00375 %), SEBI Rs 10 a crore, stamp duty 0.003 %
    on the buy, GST 18 % on brokerage + exchange + SEBI. Zerodha's list as of
-   2026-10: check your broker's.
+   2026-10: check your broker's. These are only the fallback: a
+   `trader-in/charges.json` under 100 days old (`--charges FILE` to point
+   elsewhere) is used instead when it exists - `python3
+   tools/charges/charges.py fetch --write` refreshes it from Zerodha's
+   published page every few months; missing, stale or unreadable just
+   falls back to the rates above.
 5. **The history.** The plan's own rule (the same opening range, stop rule
    and target R, stops rounded down to the NSE tick) runs again on every one
    of those past sessions, sized the same way. That is what really happened,
@@ -215,27 +224,27 @@ History is the 56 full sessions from 2026-07-29 to 2026-10-16 (3 July days of
 ```
 Session: CAS stock (F&O): continuous trading ends 15:15, Zerodha squares off MIS at 15:12.
 10,000 replays of the rest of the session, 09:50 to 15:00 IST (your flat-by; 62 five-minute bars), seed 19.
-  target first   19.2 %
-  stop first     13.9 %
-  neither        67.0 %   still open at 15:00
-  green          52.2 %   target first, or above the entry at 15:00
-  Price at 15:00: median 1228.22, 90 % of replays between 1213.28 and 1243.47.
-  Average R: +0.047 gross (R = the ₹12.50 risk: +1R at the target, -1R at the stop).
-  Average R: -0.058 net of charges, for 40 shares (₹500.00 risk at the stop / ₹12.50 a share):
+  target first   18.7 %
+  stop first     13.7 %
+  neither        67.6 %   still open at 15:00
+  green          50.2 %   target first, or above the entry at 15:00
+  Price at 15:00: median 1227.78, 90 % of replays between 1213.84 and 1243.33.
+  Average R: +0.022 gross (R = the ₹12.50 risk: +1R at the target, -1R at the stop).
+  Average R: -0.082 net of charges, for 40 shares (₹500.00 risk at the stop / ₹12.50 a share):
     about ₹52.08 a round trip (MIS, NSE) = 0.104R.
 History: the same rule on each of those 56 real sessions fired 27 times:
 14 target, 10 stop, 3 neither. Average R +0.119 gross, -0.080 net of charges.
-Leans toward the target: target first 19.2 % vs stop first 13.9 %.
-67.0 % of the replays hit neither by 15:00; the price at 15:00 decides those.
-After charges the average R is -0.058: on 40 shares the round trip costs about 0.10R a trade.
+Leans toward the target: target first 18.7 % vs stop first 13.7 %.
+67.6 % of the replays hit neither by 15:00; the price at 15:00 decides those.
+After charges the average R is -0.082: on 40 shares the round trip costs about 0.10R a trade.
 Closing auction: on 53 session(s) from 2026-08-03 the 15:15 to 15:30 bars are the auction, not trading.
 Real gaps: filled 2 empty 5-min bar(s) in 1 session(s) flat at the previous close.
 ```
 
 At 1R the target has to come first in half of the replays that hit one
 side. It did in 58 %, a lean. But two thirds of the replays were still open
-at 15:00, so the gross average R is only +0.047, and the ₹52 round trip on 40
-shares (0.10R) turns it negative. The real history was better gross (+0.119)
+at 15:00, so the gross average R is only +0.022, and the ₹52 round trip on 40
+shares (0.10R) turns it more negative. The real history was better gross (+0.119)
 and still negative after charges (-0.080). With Kite's candles for the day
 (`--broker-bars`) the odds are the same, since the pool is Yahoo's history and
 Kite's range gives the same 1215.30 stop. That is the honest answer for this
