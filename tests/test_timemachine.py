@@ -32,12 +32,12 @@ PLAN = {"created_by": "india-exit", "symbol": "RELIANCE", "exchange": "NSE", "cu
         "risk_per_share": 12.5, "reward_risk": 1.0, "flat_by": "15:00", "product": "MIS"}
 
 # fingerprints of the seed-19 run: any change to the draws, the pool or the rounding shows here
-BANDS = "6d92518f14df75a2"
-PATHS = "f1056f046c750577"
-TRADES = "d390f2cfacdb264c"
-HIST = {"lo": 1207.65, "hi": 1250.17,
-        "bins": [123, 118, 159, 227, 271, 383, 495, 542, 667, 773, 721, 758, 774, 692, 666, 579, 490, 420,
-                 309, 237, 171, 123, 83, 64]}
+BANDS = "131eb400e6bf0d75"
+PATHS = "6b918e8d66bff657"
+TRADES = "d390f2cfacdb264c"   # the history replay is real past sessions, not Monte Carlo: unaffected by block_bars
+HIST = {"lo": 1208.21, "hi": 1250.7,
+        "bins": [97, 115, 186, 254, 335, 427, 597, 635, 696, 750, 798, 833, 746, 681, 591, 509, 407, 350,
+                 263, 191, 151, 94, 79, 50]}
 
 
 def sha(x):
@@ -74,6 +74,20 @@ def ist(ts):
 
 
 def run(argv):
+    # Isolated from whatever trader-in/charges.json and trader-in/config.json the real repo
+    # happens to have (tools/charges's own tests cover the charges file, and
+    # tests/test_charges.py's LoadRatesWiring covers this module's own load_charge_rates();
+    # the config file is only read here for cas_symbols_extra / non_cas_symbols / slippage_pct,
+    # none of which any test here means to pick up by accident, e.g. the live slippage_pct the
+    # user later turned on): every test here keeps using the built-in defaults, unless a test
+    # passes its own --charges / --config. Same pattern as india-budget's tests/test_budget.py.
+    # Both are per-subcommand flags (run/chart), so only append them when one is present: an
+    # empty or malformed argv (testing argparse's own errors) must reach argparse unchanged.
+    if argv and argv[0] in ("run", "chart"):
+        if "--charges" not in argv:
+            argv = argv + ["--charges", "/nonexistent"]
+        if "--config" not in argv:
+            argv = argv + ["--config", "/nonexistent"]
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
         code = tm.main(argv)
@@ -91,24 +105,25 @@ class Example(unittest.TestCase):
         self.assertEqual(m["pool_sessions"], 56)
         self.assertEqual(m["bars_left"], 62)
         self.assertEqual((m["pool_from"], m["pool_to"]), ("2026-07-29", "2026-10-16"))
-        self.assertEqual(m["p_target"], 0.1916)
-        self.assertEqual(m["p_stop"], 0.1388)
-        self.assertEqual(m["p_neither"], 0.6696)
-        self.assertEqual(m["p_green"], 0.522)
-        self.assertEqual(m["median_close"], 1228.22)
-        self.assertEqual(m["p5_close"], 1213.28)
-        self.assertEqual(m["p95_close"], 1243.47)
-        self.assertEqual(m["avg_R"], 0.047)
+        self.assertEqual(m["p_target"], 0.1866)
+        self.assertEqual(m["p_stop"], 0.1371)
+        self.assertEqual(m["p_neither"], 0.6763)
+        self.assertEqual(m["p_green"], 0.5023)
+        self.assertEqual(m["median_close"], 1227.78)
+        self.assertEqual(m["p5_close"], 1213.84)
+        self.assertEqual(m["p95_close"], 1243.33)
+        self.assertEqual(m["avg_R"], 0.022)
         self.assertEqual(m["r_at_target"], 1.0)
+        self.assertEqual(m["block_bars"], 4)
 
     def test_net_of_charges(self):
         m = self.doc["mc"]
         self.assertEqual((m["qty"], m["product"]), (40, "MIS"))          # Rs 500 risk / Rs 12.50 a share
         self.assertEqual(m["charges_round_trip"], 52.08)
         self.assertEqual(m["charges_R"], 0.104)
-        self.assertEqual(m["avg_R_net"], -0.058)
+        self.assertEqual(m["avg_R_net"], -0.082)
         self.assertEqual(m["charges_parts"], {"brokerage": 29.47, "stt": 12.28, "exchange": 2.92, "sebi": 0.1,
-                                              "stamp": 1.47, "gst": 5.85, "total": 52.08})
+                                              "stamp": 1.47, "gst": 5.85, "slippage": 0.0, "total": 52.08})
 
     def test_fingerprints(self):
         m = self.doc["mc"]
@@ -116,7 +131,7 @@ class Example(unittest.TestCase):
         self.assertEqual(len(m["sample_paths"]), 160)
         self.assertEqual(sha(m["sample_paths"]), PATHS)
         self.assertEqual(m["hist"], HIST)
-        self.assertEqual(m["bands"][-1], [1214.18, 1222.37, 1228.3, 1234.39, 1242.82])
+        self.assertEqual(m["bands"][-1], [1213.8, 1222.13, 1227.86, 1234.02, 1243.39])
 
     def test_the_history_replay(self):
         h = self.doc["history"]
@@ -135,12 +150,12 @@ class Example(unittest.TestCase):
             self.assertEqual(round(t["target"] * 10, 6) % 1, 0, t)
 
     def test_the_verdict(self):
-        self.assertEqual(self.doc["verdict"], "Leans toward the target: target first 19.2 % vs stop first 13.9 %.")
+        self.assertEqual(self.doc["verdict"], "Leans toward the target: target first 18.7 % vs stop first 13.7 %.")
         gap, share, even = tm.lean(self.doc["mc"])
-        self.assertEqual((round(share, 3), even), (0.58, 0.5))
+        self.assertEqual((round(share, 3), even), (0.576, 0.5))
         self.assertEqual(self.doc["verdict_notes"], [
-            "67.0 % of the replays hit neither by 15:00; the price at 15:00 decides those.",
-            "After charges the average R is -0.058: on 40 shares the round trip costs about 0.10R a trade."])
+            "67.6 % of the replays hit neither by 15:00; the price at 15:00 decides those.",
+            "After charges the average R is -0.082: on 40 shares the round trip costs about 0.10R a trade."])
 
     def test_bands_start_at_the_entry(self):
         m = self.doc["mc"]
@@ -166,12 +181,12 @@ class Example(unittest.TestCase):
                      "Data: the plan day's bars (Yahoo, free, can lag); the 56-session history (Yahoo, free, can lag).",
                      "10,000 replays", "09:50 to 15:00 IST (your flat-by; 62 five-minute bars)", "seed 19",
                      "56 full sessions",
-                     "target first   19.2 %", "stop first     13.9 %", "neither        67.0 %   still open at 15:00",
-                     "green          52.2 %", "median 1228.22, 90 % of replays between 1213.28 and 1243.47",
-                     "Average R: +0.047 gross", "Average R: -0.058 net of charges, for 40 shares",
+                     "target first   18.7 %", "stop first     13.7 %", "neither        67.6 %   still open at 15:00",
+                     "green          50.2 %", "median 1227.78, 90 % of replays between 1213.84 and 1243.33",
+                     "Average R: +0.022 gross", "Average R: -0.082 net of charges, for 40 shares",
                      "about ₹52.08 a round trip (MIS, NSE) = 0.104R",
                      "fired 27 times: 14 target, 10 stop, 3 neither. Average R +0.119 gross, -0.080 net of charges",
-                     "Leans toward the target: target first 19.2 % vs stop first 13.9 %.\n67.0 % of the replays "
+                     "Leans toward the target: target first 18.7 % vs stop first 13.7 %.\n67.6 % of the replays "
                      "hit neither by 15:00",
                      "Closing auction: on 53 session(s) from 2026-08-03 the 15:15 to 15:30 bars are the auction",
                      "Real gaps: filled 2 empty 5-min bar(s) in 1 session(s)",
@@ -187,7 +202,7 @@ class Seeds(unittest.TestCase):
 
     def test_another_seed_gives_other_numbers(self):
         m = machine(seed=7)["mc"]
-        self.assertEqual((m["p_target"], m["p_stop"], m["p_neither"]), (0.1732, 0.1502, 0.6766))
+        self.assertEqual((m["p_target"], m["p_stop"], m["p_neither"]), (0.1831, 0.1351, 0.6818))
         self.assertAlmostEqual(m["p_target"] + m["p_stop"] + m["p_neither"], 1.0, places=6)
         self.assertNotEqual(sha(m["bands"]), BANDS)
 
@@ -204,6 +219,69 @@ class Seeds(unittest.TestCase):
             machine(replays=0)
         with self.assertRaises(tm.TMError):
             machine(window=11)
+
+
+class BlockBootstrap(unittest.TestCase):
+    """build_block_pool() / simulate()'s block_bars: draws a run of consecutive bars from one
+    past session at a time instead of one bar independently (added 2026-12-22, closing the
+    "block-bootstrapped Monte Carlo" gap: the old draw reshuffled every 5 minutes and could not
+    keep a trending or volatile day's own momentum together inside one replay)."""
+
+    @staticmethod
+    def trend_session(up, n=20):
+        rows, p = [], 100.0
+        for _ in range(n):
+            o = p
+            c = o * (1.01 if up else 0.99)
+            h = (c if up else o) * 1.002
+            l = (o if up else c) * 0.998
+            rows.append({"o": o, "h": h, "l": l, "c": c})
+            p = c
+        return rows
+
+    def test_blocks_chain_consecutive_bars_within_one_session(self):
+        up, down = self.trend_session(True), self.trend_session(False)
+        blocks = tm.build_block_pool([("u", up), ("d", down)], block_bars=3)
+        self.assertEqual(len(blocks[1]), 2)                 # one block from each session, starting at bar 1
+        b_up = next(b for b in blocks[1] if b[0][3] > 1.0)   # the up session's block (c-ratio > 1)
+        b_down = next(b for b in blocks[1] if b[0][3] < 1.0)
+        self.assertEqual(len(b_up), 3)                       # a full 3-bar block
+        self.assertTrue(all(ratio[3] > 1.0 for ratio in b_up))    # every bar up: chained within one real day
+        self.assertTrue(all(ratio[3] < 1.0 for ratio in b_down))
+
+    def test_a_block_runs_shorter_near_its_own_sessions_end(self):
+        blocks = tm.build_block_pool([("u", self.trend_session(True, n=6))], block_bars=3)
+        self.assertEqual(len(blocks[5]), 1)                  # bar 5 of a 6-bar day: only 1 bar left (index 5)
+        self.assertEqual(len(blocks[5][0]), 1)
+        self.assertEqual(len(blocks[1][0]), 3)               # bar 1: a full block still fits
+
+    def test_block_bars_one_reproduces_the_pre_2026_12_22_numbers(self):
+        # Pin: the exact independent-bar-draw numbers from before this change existed.
+        m = machine(block_bars=1)["mc"]
+        self.assertEqual((m["p_target"], m["p_stop"], m["p_neither"], m["p_green"], m["avg_R"], m["avg_R_net"]),
+                         (0.1916, 0.1388, 0.6696, 0.522, 0.047, -0.058))
+
+    def test_default_block_bars_is_four(self):
+        self.assertEqual(machine()["mc"]["block_bars"], 4)
+
+    def test_block_bootstrap_widens_the_tails_on_a_two_regime_pool(self):
+        """A pool of trend-up-only and trend-down-only sessions: drawing one bar at a time
+        (block_bars=1) reshuffles up and down bars from different sessions into the same replay
+        and washes the trend out towards the entry. Drawing a long block (block_bars=16, close to
+        the whole 15-bar replay) keeps most replays inside one session's own single direction, so
+        the spread of final prices across replays should come out wider, not narrower."""
+        up, down = self.trend_session(True), self.trend_session(False)
+        sessions = [("u%d" % i, up) for i in range(10)] + [("d%d" % i, down) for i in range(10)]
+        entry, stop, target = 100.0, 1.0, 1000.0    # far enough that neither ever fires: isolates the spread
+        pool1 = tm.build_block_pool(sessions, block_bars=1)
+        pool16 = tm.build_block_pool(sessions, block_bars=16)
+        m1 = tm.simulate(pool1, entry, stop, target, 0, 15, replays=4000, seed=3, window=0, block_bars=1)
+        m16 = tm.simulate(pool16, entry, stop, target, 0, 15, replays=4000, seed=3, window=0, block_bars=16)
+        self.assertEqual((m1["p_target"], m1["p_stop"]), (0.0, 0.0))     # confirms stop/target never fire
+        self.assertEqual((m16["p_target"], m16["p_stop"]), (0.0, 0.0))
+        spread1 = m1["p95_close"] - m1["p5_close"]
+        spread16 = m16["p95_close"] - m16["p5_close"]
+        self.assertGreater(spread16, spread1 * 1.8)   # much wider: a real, not marginal, difference
 
 
 class Bars(unittest.TestCase):
@@ -445,8 +523,8 @@ class Plans(unittest.TestCase):
         self.assertEqual(tm.resolve_qty(plan(), risk_inr=5)[0], 1)
         doc = machine(qty=100, replays=10000)
         self.assertEqual((doc["mc"]["qty"], doc["mc"]["charges_round_trip"], doc["mc"]["avg_R_net"]),
-                         (100, 90.47, -0.026))
-        self.assertEqual(doc["mc"]["avg_R"], 0.047)      # gross R does not depend on the quantity
+                         (100, 90.47, -0.05))
+        self.assertEqual(doc["mc"]["avg_R"], 0.022)      # gross R does not depend on the quantity
         self.assertTrue(all(t["qty"] == 100 for t in doc["history"]["trades"]))
         with self.assertRaises(tm.TMError):
             tm.resolve_qty(plan(), qty=0)
@@ -498,14 +576,14 @@ class Plans(unittest.TestCase):
         doc = machine(plan(target=1252.8))
         m = doc["mc"]
         self.assertEqual((m["r_at_target"], m["p_target"], m["p_stop"], m["p_neither"], m["avg_R"], m["avg_R_net"]),
-                         (2.0, 0.0104, 0.1389, 0.8507, 0.047, -0.057))
+                         (2.0, 0.0124, 0.1373, 0.8503, 0.021, -0.083))
         self.assertEqual(doc["verdict"], "Strongly toward the stop: at 2R the target has to come first in 33 % of "
-                                         "the replays that hit one side; it did in 7 % (target first 1.0 % vs stop "
-                                         "first 13.9 %).")
+                                         "the replays that hit one side; it did in 8 % (target first 1.2 % vs stop "
+                                         "first 13.7 %).")
         self.assertEqual(doc["verdict_notes"], [
-            "85.1 % of the replays hit neither by 15:00; the price at 15:00 decides those.",
-            "Average R is +0.047 all the same: the replays that hit neither pull it the other way.",
-            "After charges the average R is -0.057: on 40 shares the round trip costs about 0.10R a trade."])
+            "85.0 % of the replays hit neither by 15:00; the price at 15:00 decides those.",
+            "Average R is +0.021 all the same: the replays that hit neither pull it the other way.",
+            "After charges the average R is -0.083: on 40 shares the round trip costs about 0.10R a trade."])
 
 
 class Network(unittest.TestCase):
@@ -586,15 +664,15 @@ class Cli(unittest.TestCase):
     def test_run_with_the_plan_end_to_end(self):
         code, text, err = run(["run", "--plan", self.plan, "--offline", RELIANCE, "--now", NOW, "--write", self.out])
         self.assertEqual(code, 0, err)
-        self.assertIn("target first   19.2 %", text)
-        self.assertIn("Leans toward the target: target first 19.2 % vs stop first 13.9 %.", text)
+        self.assertIn("target first   18.7 %", text)
+        self.assertIn("Leans toward the target: target first 18.7 % vs stop first 13.7 %.", text)
         self.assertIn("Wrote %s." % self.out, text)
         self.assertIn("/india-budget", text)
         with open(self.out, encoding="utf-8") as fh:
             doc = json.load(fh)
         self.assertEqual(doc["created_by"], "india-timemachine")
         self.assertEqual(doc["source"], "offline")
-        self.assertEqual((doc["mc"]["p_target"], doc["mc"]["avg_R"], doc["mc"]["avg_R_net"]), (0.1916, 0.047, -0.058))
+        self.assertEqual((doc["mc"]["p_target"], doc["mc"]["avg_R"], doc["mc"]["avg_R_net"]), (0.1866, 0.022, -0.082))
         self.assertEqual(sha(doc["mc"]["sample_paths"]), PATHS)
         self.assertEqual((doc["history"]["triggered"], doc["history"]["avg_R"]), (27, 0.119))
         self.assertEqual(doc["plan"]["from"], self.plan)
@@ -603,7 +681,7 @@ class Cli(unittest.TestCase):
         code, text, _ = run(["run", "--plan", self.plan, "--offline", RELIANCE, "--now", NOW, "--json"])
         self.assertEqual(code, 0)
         doc = json.loads(text)
-        self.assertEqual(doc["mc"]["p_stop"], 0.1388)
+        self.assertEqual(doc["mc"]["p_stop"], 0.1371)
         self.assertNotIn("sample_paths", doc["mc"])
         self.assertEqual(doc["verdict"][:23], "Leans toward the target")
         self.assertFalse(os.path.exists(self.out))
@@ -614,16 +692,39 @@ class Cli(unittest.TestCase):
                                "--offline", RELIANCE, "--now", NOW, "--json"])
         self.assertEqual(code, 0, err)
         doc = json.loads(text)
-        self.assertEqual((doc["mc"]["p_target"], doc["mc"]["p_green"], doc["mc"]["avg_R_net"]), (0.1916, 0.522, -0.058))
+        self.assertEqual((doc["mc"]["p_target"], doc["mc"]["p_green"], doc["mc"]["avg_R_net"]), (0.1866, 0.5023, -0.082))
         self.assertEqual(doc["plan"]["stop_rule"], "or_mid")
         self.assertEqual((doc["history"]["target"], doc["history"]["stop"], doc["history"]["avg_R"]), (14, 10, 0.119))
         code, text, err = run(["run", "--symbol", "RELIANCE.NS", "--date", "2026-10-19", "--entry", "1227.8",
                                "--stop", "1215.3", "--target", "1240.3", "--entry-time", "09:50", "--qty", "100",
                                "--offline", RELIANCE, "--now", NOW, "--json"])
-        self.assertEqual(json.loads(text)["mc"]["avg_R_net"], -0.026)
+        self.assertEqual(json.loads(text)["mc"]["avg_R_net"], -0.05)
         code, _, err = run(["run", "--symbol", "RELIANCE", "--entry", "1227.8", "--offline", RELIANCE])
         self.assertEqual(code, 1)
         self.assertIn("--stop", err)
+
+    def test_slippage_pct_from_config_is_used_when_no_flag_is_given(self):
+        cfg_path = os.path.join(self.d, "config.json")
+        with open(cfg_path, "w") as fh:
+            json.dump({"slippage_pct": 0.1}, fh)
+        code, text, err = run(["run", "--plan", self.plan, "--config", cfg_path, "--offline", RELIANCE,
+                               "--now", NOW, "--json"])
+        self.assertEqual(code, 0, err)
+        doc = json.loads(text)
+        self.assertEqual(doc["mc"]["avg_R_net"], -0.278)
+        # an explicit flag still wins over the config
+        code, text, err = run(["run", "--plan", self.plan, "--config", cfg_path, "--offline", RELIANCE,
+                               "--now", NOW, "--slippage-pct", "0", "--json"])
+        self.assertEqual(json.loads(text)["mc"]["avg_R_net"], -0.082)
+
+    def test_slippage_pct_flag_only_moves_avg_r_net_not_the_odds(self):
+        code, text, err = run(["run", "--plan", self.plan, "--offline", RELIANCE, "--now", NOW,
+                               "--slippage-pct", "0.1", "--json"])
+        self.assertEqual(code, 0, err)
+        doc = json.loads(text)
+        self.assertEqual((doc["mc"]["p_target"], doc["mc"]["p_stop"]), (0.1866, 0.1371))
+        self.assertEqual(doc["mc"]["avg_R_net"], -0.278)
+        self.assertEqual(doc["mc"]["charges_parts"]["slippage"], 98.22)
 
     def test_offline_folder_and_default_paths(self):
         shutil.copy(RELIANCE, self.d)
@@ -665,7 +766,7 @@ class Cli(unittest.TestCase):
         self.assertTrue(any(l.startswith("  1227.80 |*") and l.endswith("  entry") for l in lines))
         self.assertIn("09:50", text)
         self.assertIn("15:00", text)
-        self.assertEqual(lines[-3], "Leans toward the target: target first 19.2 % vs stop first 13.9 %.")
+        self.assertEqual(lines[-3], "Leans toward the target: target first 18.7 % vs stop first 13.7 %.")
         code, again, _ = run(["chart", "--plan", self.plan, "--offline", RELIANCE, "--now", NOW])
         self.assertEqual(again, text)
 
@@ -718,7 +819,7 @@ class CasAndKite(unittest.TestCase):
         doc = machine(broker_bars=kite)
         self.assertEqual(doc["data"]["plan_day_source"], "broker candles")
         self.assertEqual(doc["plan"]["stop_rule"], "or_mid")   # Kite OR 1207.10-1223.60: mid 1215.35 -> 1215.30
-        self.assertEqual((doc["mc"]["p_target"], doc["mc"]["p_stop"]), (0.1916, 0.1388))   # the pool is Yahoo
+        self.assertEqual((doc["mc"]["p_target"], doc["mc"]["p_stop"]), (0.1866, 0.1371))   # the pool is Yahoo
         self.assertEqual(doc["warnings"], [])
         self.assertIn("plan day's bars (broker candles); the 56-session history (Yahoo, free, can lag)",
                       "\n".join(tm.report(doc)))

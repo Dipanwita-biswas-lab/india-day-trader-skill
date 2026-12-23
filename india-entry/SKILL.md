@@ -37,6 +37,7 @@ python3 "${CLAUDE_SKILL_DIR}/entry.py" check RELIANCE                  # 15-minu
 python3 "${CLAUDE_SKILL_DIR}/entry.py" check RELIANCE --write          # also save trader-in/entry.json
 python3 "${CLAUDE_SKILL_DIR}/entry.py" check RELIANCE --setup level --level 1230
 python3 "${CLAUDE_SKILL_DIR}/entry.py" check RELIANCE --interval 1m --min-volume-x 1.5
+python3 "${CLAUDE_SKILL_DIR}/entry.py" check RELIANCE --require-vwap            # also above the session's own VWAP so far
 python3 "${CLAUDE_SKILL_DIR}/entry.py" check BSE:RELIANCE              # the BSE line (or RELIANCE.BO, or 500325)
 python3 "${CLAUDE_SKILL_DIR}/entry.py" watch RELIANCE --until 14:45    # one line per closed bar, stops on the trigger
 python3 "${CLAUDE_SKILL_DIR}/entry.py" watchlist                       # every hit in trader-in/watchlist.json
@@ -139,6 +140,13 @@ through the conversation.
   bar's volume at 1.5 times the range bars' average. Yahoo books no volume on
   the 09:15 bar of most NSE stocks (the pre-open auction), so zero-volume bars
   are left out of that average.
+- **VWAP, if you want it.** `--require-vwap` also needs the trigger bar's close
+  above the session's own volume-weighted average price so far (every closed
+  bar from 9:15 through the trigger bar, typical price (high+low+close)/3
+  weighted by volume). A trend confirmation on top of the level: a close that
+  clears the range high while the day has actually traded higher, not one
+  dragged up by one thin bar while most of the session's volume traded below
+  it. With no volume yet it is left unconfirmed, same as `--min-volume-x`.
 - **Buffer, if you want it.** `--buffer-pct 40` (orb only) raises the level
   the close must clear to the range high plus 40% of the range's own width,
   so a marginal breakout (a close a tick or two over the high) does not

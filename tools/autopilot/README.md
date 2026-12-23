@@ -22,8 +22,12 @@ loop and the arithmetic a person doesn't have time to do for every candidate:
 
 1. **Entry** - `india-entry/entry.py check SYMBOL`. If the setup hasn't
    triggered, autopilot stops there and says so (`waiting` / `expired`).
-2. **Stop & target** - every combination of `--stops` (default `or-low,or-mid`)
-   and `--targets` (default `1.5R,2R,3R`) is planned with `india-exit/exit.py`.
+2. **Stop & target** - every combination of `--stops` (default
+   `or-low,or-mid,atr:1.5,atr:2.0`) and `--targets` (default `1.5R,2R,3R`) is
+   planned with `india-exit/exit.py`. The ATR stops are not favored over the
+   opening-range ones: a tighter stop can get stopped out by ordinary noise
+   more often than a wider one clears, so step 4 below only picks whichever
+   combo the simulation actually says is best, ATR included or not.
 3. **Probability** - each planned combo is replayed 10,000 times with
    `india-timemachine/timemachine.py run`: probability of reaching the target,
    probability of hitting the stop, and the net-of-charges expected R

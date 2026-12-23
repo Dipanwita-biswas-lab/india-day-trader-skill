@@ -186,6 +186,32 @@ class Rules(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("--buffer-pct is for --setup orb", err)
 
+    def test_require_vwap_confirms_the_real_trigger(self):
+        r = at("2026-10-19 09:50", require_vwap=True)
+        self.assertEqual(r["status"], "triggered")
+        self.assertAlmostEqual(r["trigger"]["vwap"], 1217.68, delta=0.5)
+        self.assertIn("also above its own VWAP", entry.describe(r)[2])
+
+    def test_require_vwap_blocks_a_close_under_its_own_vwap(self):
+        # Give the 9:40 bar (slot 5, just before the real trigger bar) a huge high and
+        # volume, but a close still under the range high so it does not trigger itself:
+        # it drags the cumulative VWAP far above the 9:45 bar's real close, so the same
+        # close that clears the range high no longer clears its own VWAP.
+        d = copy.deepcopy(_DOC)
+        q = d["chart"]["result"][0]["indicators"]["quote"][0]
+        ts = d["chart"]["result"][0]["timestamp"]
+        idx = next(i for i, t in enumerate(ts) if t == OPEN_TS + 5 * 300)
+        q["open"][idx] = q["low"][idx] = q["close"][idx] = 1222.0
+        q["high"][idx] = 5000.0
+        q["volume"][idx] = 5000000
+        r = at("2026-10-19 09:50", d, require_vwap=True)
+        self.assertEqual(r["status"], "waiting")
+        self.assertIsNone(r["trigger"])
+        self.assertIn("under its own VWAP", r["reason"])
+        # Without the flag the same data still triggers normally: VWAP is opt-in only.
+        r2 = at("2026-10-19 09:50", d)
+        self.assertEqual(r2["status"], "triggered")
+
     def test_level_setup(self):
         r = at("2026-10-19 10:30", setup="level", level=1225)
         self.assertEqual((r["trigger"]["time"], r["trigger"]["bar_index"]), ("9:50 AM", 6))

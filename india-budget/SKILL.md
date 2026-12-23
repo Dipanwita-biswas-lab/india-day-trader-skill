@@ -116,6 +116,9 @@ If `trader-in/config.json` does not exist, copy `config.example.json` into
   (F&O) stock and 15:10 for the rest, safely before Zerodha's MIS square-off (15:12 / 15:25, ₹50 + GST
   an order). An explicit "HH:MM" at or after the stock's square-off is pulled back to the default, with a note.
 - **cas_symbols_extra** / **non_cas_symbols**: symbols to treat as closing-auction stocks or not, on top of NSE's F&O list.
+- **slippage_pct**: your own estimate of a real fill's slippage, as a percent per side (default 0, off). Not a
+  Zerodha rate: nothing is published for it, so you set it yourself, e.g. 0.05 for a liquid large-cap, more for a
+  thin or small-cap name.
 - **product**: "MIS" (intraday, the default) or "CNC" (delivery). **exchange**: "NSE" (default) or "BSE".
 - **blocked**: symbols they never want to trade.
 - **allow_margin** stays false: MIS gives up to 5x leverage at Zerodha; this pack sizes on cash only.
@@ -148,6 +151,21 @@ NSE transaction charge 0.00297% (BSE 0.00375%); SEBI ₹10 a crore; stamp
 duty 0.003% on the intraday buy (0.015% delivery); GST 18% on brokerage,
 exchange and SEBI. The max loss at the stop = shares x (entry minus stop) +
 charges for buying at the entry and selling at the stop.
+
+These are only the fallback. If `trader-in/charges.json` exists and is
+under 100 days old, its rates are used instead (`--charges FILE` to point
+elsewhere): run `python3 tools/charges/charges.py fetch --write` every few
+months to refresh it straight from Zerodha's published page
+(zerodha.com/charges), or `tools/charges/charges.py check` to see how old
+the current one is. Missing, stale or unreadable just falls back to the
+rates above - never an error.
+
+None of this prices slippage: the gap between the quoted price and the price a real order
+actually fills at, from the bid-ask spread and market impact. It is off (0) unless
+`trader-in/config.json` sets `slippage_pct` (a percent per side, e.g. `0.05` = 0.05% a side,
+0.10% round trip; `--slippage-pct` overrides it for one run). When set, it is added to the
+round-trip charges above as its own `slippage` line, so it raises both the charges total and
+the max loss at the stop, and can shrink the share count the same way a worse rate would.
 
 The entry it sizes at: the limit price with `--limit`. For a market order,
 the plan's entry, or the price in `trader-in/prices.json` if it is fresh

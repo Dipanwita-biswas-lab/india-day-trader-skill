@@ -131,9 +131,12 @@ class TheExample(unittest.TestCase):
             none = os.path.join(d, "none")
             buf = io.StringIO()
             with redirect_stdout(buf):
+                # Isolated from whatever trader-in/charges.json the real repo happens to have
+                # (tools/charges's own tests cover that file), same as india-budget's tests.
                 code = check.main(["--orders", ORDERS_PATH, "--config", CFG_PATH, "--portfolio", none,
                                    "--prices", none, "--state", none, "--sec-list", SEC_PATH,
-                                   "--holidays", HOL_PATH, "--now", NOW, "--out", out])
+                                   "--holidays", HOL_PATH, "--now", NOW, "--out", out,
+                                   "--charges", "/nonexistent"])
             text = buf.getvalue()
             self.assertEqual(code, 0)
             self.assertIn("PASS  #1 BUY NSE:RELIANCE 30 shares MIS, entry", text)

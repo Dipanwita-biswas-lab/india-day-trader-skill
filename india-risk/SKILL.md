@@ -105,7 +105,15 @@ How the numbers work:
 - **Charges** are Zerodha's list as of 2026-10 (check yours): intraday
   brokerage min(₹20, 0.03%) per order, STT 0.025% on the sell, NSE 0.00297%,
   SEBI ₹10 a crore, stamp 0.003% on the buy, GST 18%. Delivery: no
-  brokerage, STT 0.1% both sides, stamp 0.015%.
+  brokerage, STT 0.1% both sides, stamp 0.015%. These built-in numbers are
+  the fallback: when `trader-in/charges.json` exists and is fresh (fetched
+  within 100 days by `tools/charges/charges.py fetch --write`), the real
+  current rates from it are used instead, the same rates india-budget and
+  india-timemachine use, so the max loss here matches what they sized and
+  simulated. If `trader-in/config.json` sets `slippage_pct` (your own
+  estimate of a real fill's slippage, off by default), it is added here too,
+  on top of the charges, so a tight stop that only just fits your max loss
+  can start failing the loss check once slippage is turned on.
 - **Daily loss** counts the full max loss of every entry placed today, win or
   lose, as india-broker logged it. Three full-size RELIANCE trades (₹413.82
   each) would be ₹1,241.46; a fourth is over the ₹1,500 day.

@@ -46,7 +46,7 @@ SIZE_PY = os.path.join(ROOT, "india-budget", "size.py")
 CHECK_PY = os.path.join(ROOT, "india-risk", "check.py")
 SCAN_PY = os.path.join(ROOT, "india-scanner", "scan.py")
 
-DEFAULT_STOPS = ["or-low", "or-mid"]
+DEFAULT_STOPS = ["or-low", "or-mid", "atr:1.5", "atr:2.0"]
 DEFAULT_TARGETS = ["1.5R", "2R", "3R"]
 SCRATCH = os.path.join("trader-in", "_autopilot")
 
@@ -134,7 +134,8 @@ def best_combo(symbol, entry_path, stops, targets, min_reward_risk, min_win_prob
     rows = []
     for stop in stops:
         for target in targets:
-            cand_path = os.path.join(SCRATCH, "plan-%s-%s-%s.json" % (symbol, stop, target.replace(".", "_")))
+            cand_path = os.path.join(SCRATCH, "plan-%s-%s-%s.json" %
+                                     (symbol, stop.replace(":", "_").replace(".", "_"), target.replace(".", "_")))
             try:
                 plan = exit_plan(entry_path, stop, target, cand_path, now, offline)
             except AutopilotError:
@@ -342,7 +343,7 @@ def main(argv=None):
         p.add_argument("--or-minutes", type=int, default=0)
         p.add_argument("--interval", choices=["5m", "1m"])
         p.add_argument("--stops", default=",".join(DEFAULT_STOPS),
-                       help="comma list of india-exit --stop values to try, e.g. or-low,or-mid")
+                       help="comma list of india-exit --stop values to try, e.g. or-low,or-mid,atr:1.5,atr:2.0")
         p.add_argument("--targets", default=",".join(DEFAULT_TARGETS),
                        help="comma list of india-exit --target values to try, e.g. 1.5R,2R,3R")
         p.add_argument("--min-win-prob", type=float, default=0.0,
