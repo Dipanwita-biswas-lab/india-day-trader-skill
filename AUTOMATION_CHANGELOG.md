@@ -322,3 +322,68 @@ weeks, the same way the other Priority-1 changes were checked in. If the
 symbols autopilot finds skew toward thinner, more volatile small-caps
 (the opening-range scan has mostly done this so far), 0.05% may be too
 low a real-world estimate and worth raising.
+
+## 2026-12-23: fixed india-risk's own charges() copy, which had neither the Zerodha rate refresh nor slippage
+
+**The bug:** `india-risk/check.py` has its own independent copy of
+`charges()` (the same kind of duplication the two 2026-12-22 entries
+above already called out for `india-budget/size.py` and
+`india-timemachine/timemachine.py`), and it was never touched when
+those two features were built. So india-risk's own max-loss check was
+silently computing with the old hardcoded 2026-10 rates and zero
+slippage, while the order it was checking (from india-budget) already
+reflected the auto-refreshed Zerodha rates and the live
+`slippage_pct`. Caught live on 2026-12-23's ACUTAAS ticket: india-budget
+sized it at ₹46.26 charges / ₹435.76 max loss, but india-risk's own
+recompute showed ₹23.76 charges / ₹413.26, a real ₹22.50 gap. It did not
+flip this particular order's pass/block verdict (both were under the
+₹500 cap), but a tighter trade could have been blocked, or passed,
+on the wrong number.
+
+**The fix:** gave `india-risk/check.py` the exact same
+`load_charge_rates()` / `CHARGES_DEFAULTS` / `SLIPPAGE_PCT_DEFAULT`
+machinery as the other two scripts (copied verbatim, same duplication
+pattern), added a `--charges` flag (default `trader-in/charges.json`,
+same as the other two), and wired `charges()`'s new `rates` and
+`slippage_pct` parameters into the one place check.py computes a max
+loss. `slippage_pct` comes from the config dict exactly like every
+other config-driven setting here (`c.get("slippage_pct")`); `rates`
+is loaded once in `main()` and threaded through, same as india-budget's
+CLI. Added `"slippage_pct": 0` to check.py's own `DEFAULTS` for
+consistency, though it is a no-op there (`charges()` already falls back
+to 0 when `None`).
+
+**Live pipeline change:** from the next risk check on, india-risk's own
+max-loss number matches india-budget's exactly: same Zerodha rates (when
+`trader-in/charges.json` is fresh), same `slippage_pct`. No config
+change needed; this takes effect automatically.
+
+**Evidence:** re-ran `tests/test_charges.py`'s `LoadRatesWiring` and
+`Slippage` test classes against all three copies of `charges()`
+(`size`, `timemachine`, now `check` too) instead of just the first two -
+identical behavior confirmed across all three for a fresh rates file, a
+stale one, a malformed one, and every slippage_pct case. Full suite:
+528 passed, the same 2 pre-existing unrelated failures as before
+(`test_entry.py::Network::test_still_busy_is_one_plain_error`,
+`test_scanner.py::Cli::test_whole_nifty50_and_the_shared_fixture`), plus
+2 more pre-existing failures of the identical kind this entry just fixed
+for india-risk, now noticed in `india-timemachine/timemachine.py`'s own
+CLI tests (`test_timemachine.py::Cli::test_run_with_the_plan_end_to_end`,
+`test_the_plan_as_flags_matches_the_file`): those two tests do not
+isolate from the real `trader-in/charges.json` either, so now that the
+file is 1 day old (fresh, under the 100-day limit) they pick up the
+real auto-refreshed rate instead of the hardcoded one they assert on.
+Confirmed with `git stash` that this is pre-existing, not caused by
+today's fix, and out of scope for it (it is in timemachine's own test
+isolation, not india-risk's); left unfixed unless the user asks.
+
+**How to roll this back:** `git revert` the commit that added `rates`
+and `slippage_pct` to `india-risk/check.py`'s `charges()`. There is no
+live-config toggle for this one (it is a correctness fix, not a new
+opt-in feature): reverting goes back to india-risk silently using stale
+rates and zero slippage in its own max-loss check.
+
+**When to reconsider:** if `tools/charges/charges.py` is ever changed to
+look up rates from `trader-in/charges.json` under a different key shape,
+all three copies (`size.py`, `timemachine.py`, `check.py`) need the same
+update together, not just one.

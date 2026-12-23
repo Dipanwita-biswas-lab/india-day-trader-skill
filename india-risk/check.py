@@ -92,7 +92,7 @@ DEFAULTS = {
     "no_entries_before": "09:30", "no_entries_after": "14:45", "flat_by": "auto",
     "product": "MIS", "exchange": "NSE", "broker": "zerodha",
     "paper": True, "blocked": [], "allow_options": False, "allow_margin": False, "allow_short": False,
-    "cas_symbols_extra": [], "non_cas_symbols": [],
+    "cas_symbols_extra": [], "non_cas_symbols": [], "slippage_pct": 0,
 }
 # Kite place_order parameters (github.com/zerodha/kite-mcp-server, mcp/post_tools.go, checked 2026-10-23)
 KITE_FIELDS = ("variety", "exchange", "tradingsymbol", "transaction_type", "quantity", "product",
@@ -453,21 +453,78 @@ def on_tick(price, tick=None):
     return abs(round_to_tick(price, "nearest", tick) - float(price)) < 0.001
 
 
-def charges(buy_value, sell_value, product="MIS", exchange="NSE"):
-    """Indian equity round-trip charges in rupees, Zerodha's list as of 2026-10: check your broker's
-    charge list. Brokerage: intraday min(20, 0.03 %) per executed order, delivery 0. STT: intraday
-    0.025 % on the sell, delivery 0.1 % on both. Exchange: NSE 0.00297 %, BSE 0.00375 % of turnover.
-    SEBI: Rs 10 a crore. Stamp duty on the buy: intraday 0.003 %, delivery 0.015 %. GST 18 % on
-    brokerage + exchange + SEBI."""
+# Zerodha's published equity rates as of 2026-10 (check your broker's own charge list): the
+# built-in fallback used whenever trader-in/charges.json (tools/charges/charges.py fetch --write,
+# refreshed every ~3 months from https://zerodha.com/charges/#tab-equities) is missing, stale or
+# unreadable, so a network hiccup never breaks a risk check. Same duplication as india-budget/size.py
+# and india-timemachine/timemachine.py (see those for why charges() itself is triplicated).
+CHARGES_PATH = os.path.join("trader-in", "charges.json")
+CHARGES_MAX_AGE_DAYS = 100  # "once every 3 months"
+CHARGES_DEFAULTS = {
+    "equity_intraday": {"brokerage_rate": 0.0003, "brokerage_cap": 20.0, "stt_rate_sell": 0.00025,
+                        "nse_txn_rate": 0.0000297, "bse_txn_rate": 0.0000375, "sebi_rate": 0.000001,
+                        "stamp_rate_buy": 0.00003, "gst_rate": 0.18},
+    "equity_delivery": {"brokerage_rate": 0.0, "brokerage_cap": 0.0, "stt_rate_both": 0.001,
+                        "nse_txn_rate": 0.0000297, "bse_txn_rate": 0.0000375, "sebi_rate": 0.000001,
+                        "stamp_rate_buy": 0.00015, "gst_rate": 0.18},
+}
+CHARGES_FIELDS = {"equity_intraday": ("brokerage_rate", "brokerage_cap", "stt_rate_sell", "nse_txn_rate",
+                                      "bse_txn_rate", "sebi_rate", "stamp_rate_buy", "gst_rate"),
+                  "equity_delivery": ("stt_rate_both", "nse_txn_rate", "bse_txn_rate", "sebi_rate",
+                                      "stamp_rate_buy", "gst_rate")}
+
+
+def load_charge_rates(path=CHARGES_PATH, max_age_days=CHARGES_MAX_AGE_DAYS, today=None):
+    """(rates, note). rates is None to use charges()'s own CHARGES_DEFAULTS (the normal state until
+    tools/charges/charges.py fetch --write has ever run: no note for that). note, when not None,
+    explains why a rates.json that does exist was not used (stale or incomplete)."""
+    if not os.path.exists(path):
+        return None, None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        fetched = datetime.date.fromisoformat(doc["fetched"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, "%s is not a valid charges file: using the built-in rates" % path
+    age = ((today or datetime.date.today()) - fetched).days
+    if age > max_age_days:
+        return None, ("%s was fetched %s, %d days ago (over %d): using the built-in rates; run "
+                      "tools/charges/charges.py fetch --write" % (path, doc["fetched"], age, max_age_days))
+    for key, fields in CHARGES_FIELDS.items():
+        if key not in doc or any(f not in doc[key] for f in fields):
+            return None, "%s is missing fields: using the built-in rates" % path
+    return doc, None
+
+
+# Slippage is not a broker or regulatory charge (Zerodha publishes no rate for it, so it never
+# comes from trader-in/charges.json): it is your own estimate of how much worse a real fill is
+# than the quoted/simulated price, from the bid-ask spread and market impact. Off (0) unless
+# trader-in/config.json sets slippage_pct (a percent, same convention as cash_buffer_pct),
+# applied per side (so sell_value too); SLIPPAGE_PCT_DEFAULT is only what charges() falls back
+# to when the caller passes neither a config value nor its own slippage_pct=.
+SLIPPAGE_PCT_DEFAULT = 0.0
+
+
+def charges(buy_value, sell_value, product="MIS", exchange="NSE", rates=None, slippage_pct=None):
+    """Indian equity round-trip charges in rupees. Brokerage: intraday min(cap, rate) per executed
+    order, delivery 0. STT: intraday on the sell, delivery on both. Exchange: NSE or BSE of turnover.
+    SEBI on turnover. Stamp duty on the buy. GST on brokerage + exchange + SEBI. Rates come from
+    `rates` (load_charge_rates()'s result) when given, else CHARGES_DEFAULTS. slippage_pct is a
+    percent (e.g. 0.05 = 0.05%) applied to buy_value and sell_value, else SLIPPAGE_PCT_DEFAULT."""
     intraday = str(product).upper() != "CNC"
+    r = (rates or CHARGES_DEFAULTS)["equity_intraday" if intraday else "equity_delivery"]
     turnover = buy_value + sell_value
-    brokerage = sum(min(20.0, 0.0003 * v) for v in (buy_value, sell_value) if v > 0) if intraday else 0.0
-    stt = 0.00025 * sell_value if intraday else 0.001 * turnover
-    exch = (0.0000375 if str(exchange).upper() == "BSE" else 0.0000297) * turnover
-    sebi = 0.000001 * turnover
-    stamp = (0.00003 if intraday else 0.00015) * buy_value
-    gst = 0.18 * (brokerage + exch + sebi)
-    parts = {"brokerage": brokerage, "stt": stt, "exchange": exch, "sebi": sebi, "stamp": stamp, "gst": gst}
+    brokerage = sum(min(r["brokerage_cap"], r["brokerage_rate"] * v) for v in (buy_value, sell_value) if v > 0) \
+        if intraday else 0.0
+    stt = r["stt_rate_sell"] * sell_value if intraday else r["stt_rate_both"] * turnover
+    exch = (r["bse_txn_rate"] if str(exchange).upper() == "BSE" else r["nse_txn_rate"]) * turnover
+    sebi = r["sebi_rate"] * turnover
+    stamp = r["stamp_rate_buy"] * buy_value
+    gst = r["gst_rate"] * (brokerage + exch + sebi)
+    slip_rate = (SLIPPAGE_PCT_DEFAULT if slippage_pct is None else slippage_pct) / 100.0
+    slippage = slip_rate * turnover
+    parts = {"brokerage": brokerage, "stt": stt, "exchange": exch, "sebi": sebi, "stamp": stamp, "gst": gst,
+             "slippage": slippage}
     out = {k: round(v, 2) for k, v in parts.items()}
     out["total"] = round(sum(parts.values()), 2)
     return out
@@ -679,7 +736,7 @@ def kind_guess(order, acct, sym, q):
 
 def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=None, price_times=None,
           sec_list=None, prev_close=None, holidays=None, broker_ltp=None, broker_inst=None, broker_day=None,
-          fo=None, cas_flag=None, price_sources=None, sector_map=None, trade_log=None):
+          fo=None, cas_flag=None, price_sources=None, sector_map=None, trade_log=None, rates=None):
     """Pure function. Returns {"results": [...], "pass": n, "block": n, "warnings": [...]}.
 
     now          naive UTC (default: the real clock); its IST date is "today"
@@ -698,7 +755,10 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                  every time).
     trade_log    closed-trade rows from tools/perflog/perf_log.py's trader-in/performance.json;
                  None = not checked (a warning). [] (the file exists, nothing logged yet, or a day
-                 with no losing streak) never blocks."""
+                 with no losing streak) never blocks.
+    rates        load_charge_rates()'s result, for the max-loss charges estimate; None = charges()'s
+                 own CHARGES_DEFAULTS. slippage_pct comes from cfg (c.get("slippage_pct")), not a
+                 parameter here, same as every other cfg-driven setting."""
     c = dict(DEFAULTS)
     c.update(cfg or {})
     prices = {str(k).upper(): float(v) for k, v in (prices or {}).items() if _f(v)}
@@ -1064,7 +1124,7 @@ def check(orders, cfg, portfolio=None, prices=None, state=None, today=None, now=
                     risk_ps = risk_c / 100.0
                     shares = q or 0
                     buy_v, sell_v = (shares * ref, shares * stop) if long else (shares * stop, shares * ref)
-                    ch = charges(buy_v, sell_v, product or "MIS", exch or "NSE")
+                    ch = charges(buy_v, sell_v, product or "MIS", exch or "NSE", rates, c.get("slippage_pct"))
                     max_loss = round(shares * risk_c / 100.0 + ch["total"], 2)
                     cap = _f(c.get("max_loss_per_trade_inr"))
                     if cap and max_loss > cap + PAISA:
@@ -1263,6 +1323,9 @@ def main(argv=None):
     ap.add_argument("--performance-log", default="trader-in/performance.json",
                     help="closed trades, for the consecutive-loss circuit breaker, from "
                          "tools/perflog/perf_log.py record")
+    ap.add_argument("--charges", default=CHARGES_PATH,
+                    help="Zerodha's charge rates, from tools/charges/charges.py fetch --write "
+                         "(default: %s; missing, stale or unreadable falls back to the built-in rates)" % CHARGES_PATH)
     ap.add_argument("--cas", choices=["yes", "no"], help="override: is this a closing-auction (F&O) stock?")
     ap.add_argument("--now", help="pretend it is this IST time, e.g. \"2026-10-19 09:50\"")
     ap.add_argument("--today", help="YYYY-MM-DD (default: today in IST)")
@@ -1304,9 +1367,12 @@ def main(argv=None):
         sector = load_sector_map(a.sector_map) if a.sector_map and os.path.exists(a.sector_map) else None
         trades = load_trade_log(a.performance_log) if a.performance_log and os.path.exists(a.performance_log) else None
         hol = load_holidays(read_json(a.holidays, "holidays", required=False))
+        rates, rate_note = load_charge_rates(a.charges, today=to_ist(now).date())
+        if rate_note:
+            print("Note: " + rate_note + ".", file=sys.stderr)
         res = check(orders, cfg, portfolio, prices, state, a.today, now, times, sec, prev, hol,
                     broker_ltp=broker, broker_inst=binst, broker_day=bday, fo=fo, cas_flag=a.cas, price_sources=srcs,
-                    sector_map=sector, trade_log=trades)
+                    sector_map=sector, trade_log=trades, rates=rates)
         if pdoc.get("as_of"):
             res["prices_as_of"] = pdoc["as_of"]
         if not a.no_write:

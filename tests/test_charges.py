@@ -170,16 +170,17 @@ class Cli(unittest.TestCase):
 
 
 class LoadRatesWiring(unittest.TestCase):
-    """load_charge_rates() is defined identically in india-budget/size.py and
-    india-timemachine/timemachine.py (same duplication charges() itself already had). Test it
-    once via the fetched file shape, against both copies."""
+    """load_charge_rates() is defined identically in india-budget/size.py,
+    india-timemachine/timemachine.py and india-risk/check.py (same duplication charges() itself
+    already had). Test it once via the fetched file shape, against all three copies."""
 
     def setUp(self):
         self.size = load("india-budget", "size")
         self.tm = load("india-timemachine", "timemachine")
+        self.risk = load("india-risk", "check")
 
     def test_missing_file_means_no_override(self):
-        for mod in (self.size, self.tm):
+        for mod in (self.size, self.tm, self.risk):
             rates, note = mod.load_charge_rates("/nonexistent/charges.json")
             self.assertIsNone(rates)
             self.assertIsNone(note)
@@ -188,7 +189,7 @@ class LoadRatesWiring(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "charges.json")
             run(["fetch", "--offline", PAGE, "--now", "2026-12-22", "--write", out])
-            for mod in (self.size, self.tm):
+            for mod in (self.size, self.tm, self.risk):
                 rates, note = mod.load_charge_rates(out, today=datetime.date(2026, 12, 22))
                 self.assertIsNone(note)
                 self.assertAlmostEqual(rates["equity_intraday"]["nse_txn_rate"], 0.0000307)
@@ -202,7 +203,7 @@ class LoadRatesWiring(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "charges.json")
             run(["fetch", "--offline", PAGE, "--now", "2026-01-01", "--write", out])
-            for mod in (self.size, self.tm):
+            for mod in (self.size, self.tm, self.risk):
                 rates, note = mod.load_charge_rates(out, today=datetime.date(2026, 12, 22))
                 self.assertIsNone(rates)
                 self.assertIn("days ago (over 100)", note)
@@ -212,7 +213,7 @@ class LoadRatesWiring(unittest.TestCase):
             out = os.path.join(d, "charges.json")
             with open(out, "w", encoding="utf-8") as fh:
                 fh.write("not json")
-            for mod in (self.size, self.tm):
+            for mod in (self.size, self.tm, self.risk):
                 rates, note = mod.load_charge_rates(out)
                 self.assertIsNone(rates)
                 self.assertIn("not a valid charges file", note)
@@ -222,14 +223,14 @@ class LoadRatesWiring(unittest.TestCase):
             out = os.path.join(d, "charges.json")
             with open(out, "w", encoding="utf-8") as fh:
                 json.dump({"fetched": "2026-12-22", "equity_intraday": {}}, fh)
-            for mod in (self.size, self.tm):
+            for mod in (self.size, self.tm, self.risk):
                 rates, note = mod.load_charge_rates(out, today=datetime.date(2026, 12, 22))
                 self.assertIsNone(rates)
                 self.assertIn("missing fields", note)
 
     def test_charges_with_no_rates_matches_the_old_hardcoded_behavior(self):
         """Pin the exact pre-2026-12-22 numbers: charges(rates=None) must never silently change."""
-        for mod in (self.size, self.tm):
+        for mod in (self.size, self.tm, self.risk):
             ch = mod.charges(36834.0, 0.0, "MIS", "NSE")
             self.assertEqual(ch["brokerage"], 11.05)
             self.assertEqual(ch["exchange"], round(0.0000297 * 36834.0, 2))
@@ -239,20 +240,21 @@ class LoadRatesWiring(unittest.TestCase):
 class Slippage(unittest.TestCase):
     """Slippage is not a Zerodha rate (never comes from charges.json): it is an estimate the
     user supplies themselves, off (0) unless they ask for it. Same duplicated charges() in
-    india-budget/size.py and india-timemachine/timemachine.py as above."""
+    india-budget/size.py, india-timemachine/timemachine.py and india-risk/check.py as above."""
 
     def setUp(self):
         self.size = load("india-budget", "size")
         self.tm = load("india-timemachine", "timemachine")
+        self.risk = load("india-risk", "check")
 
     def test_default_is_zero_slippage(self):
-        for mod in (self.size, self.tm):
+        for mod in (self.size, self.tm, self.risk):
             ch = mod.charges(36834.0, 36000.0, "MIS", "NSE")
             self.assertEqual(ch["slippage"], 0.0)
             self.assertEqual(mod.SLIPPAGE_PCT_DEFAULT, 0.0)
 
     def test_slippage_pct_adds_a_cost_on_both_sides(self):
-        for mod in (self.size, self.tm):
+        for mod in (self.size, self.tm, self.risk):
             ch = mod.charges(10000.0, 10000.0, "MIS", "NSE", None, 0.05)
             # 0.05% of (10000 + 10000) = 10
             self.assertEqual(ch["slippage"], 10.0)
@@ -261,13 +263,13 @@ class Slippage(unittest.TestCase):
 
     def test_slippage_pct_is_independent_of_rates(self):
         """Slippage is yours, not Zerodha's: it still applies on top of an overridden rates dict."""
-        for mod in (self.size, self.tm):
+        for mod in (self.size, self.tm, self.risk):
             rates = mod.CHARGES_DEFAULTS
             ch = mod.charges(10000.0, 10000.0, "MIS", "NSE", rates, 0.1)
             self.assertEqual(ch["slippage"], 20.0)
 
     def test_higher_slippage_pct_never_lowers_the_cost(self):
-        for mod in (self.size, self.tm):
+        for mod in (self.size, self.tm, self.risk):
             low = mod.charges(50000.0, 49000.0, "MIS", "NSE", None, 0.02)
             high = mod.charges(50000.0, 49000.0, "MIS", "NSE", None, 0.2)
             self.assertGreater(high["slippage"], low["slippage"])
