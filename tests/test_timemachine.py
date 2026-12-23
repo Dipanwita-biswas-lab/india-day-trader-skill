@@ -74,6 +74,20 @@ def ist(ts):
 
 
 def run(argv):
+    # Isolated from whatever trader-in/charges.json and trader-in/config.json the real repo
+    # happens to have (tools/charges's own tests cover the charges file, and
+    # tests/test_charges.py's LoadRatesWiring covers this module's own load_charge_rates();
+    # the config file is only read here for cas_symbols_extra / non_cas_symbols / slippage_pct,
+    # none of which any test here means to pick up by accident, e.g. the live slippage_pct the
+    # user later turned on): every test here keeps using the built-in defaults, unless a test
+    # passes its own --charges / --config. Same pattern as india-budget's tests/test_budget.py.
+    # Both are per-subcommand flags (run/chart), so only append them when one is present: an
+    # empty or malformed argv (testing argparse's own errors) must reach argparse unchanged.
+    if argv and argv[0] in ("run", "chart"):
+        if "--charges" not in argv:
+            argv = argv + ["--charges", "/nonexistent"]
+        if "--config" not in argv:
+            argv = argv + ["--config", "/nonexistent"]
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
         code = tm.main(argv)
@@ -697,7 +711,7 @@ class Cli(unittest.TestCase):
                                "--now", NOW, "--json"])
         self.assertEqual(code, 0, err)
         doc = json.loads(text)
-        self.assertEqual(doc["mc"]["avg_R_net"], -0.279)
+        self.assertEqual(doc["mc"]["avg_R_net"], -0.278)
         # an explicit flag still wins over the config
         code, text, err = run(["run", "--plan", self.plan, "--config", cfg_path, "--offline", RELIANCE,
                                "--now", NOW, "--slippage-pct", "0", "--json"])
@@ -709,7 +723,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(code, 0, err)
         doc = json.loads(text)
         self.assertEqual((doc["mc"]["p_target"], doc["mc"]["p_stop"]), (0.1866, 0.1371))
-        self.assertEqual(doc["mc"]["avg_R_net"], -0.279)
+        self.assertEqual(doc["mc"]["avg_R_net"], -0.278)
         self.assertEqual(doc["mc"]["charges_parts"]["slippage"], 98.22)
 
     def test_offline_folder_and_default_paths(self):
